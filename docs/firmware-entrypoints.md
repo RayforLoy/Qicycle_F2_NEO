@@ -42,9 +42,11 @@ SVC 编号见 [Nordic S140 6.1.0 GAP API](https://docs.nordicsemi.com/r/bundle/s
 
 仪表与控制器分离时，一次软重启后，在业务通知订阅成功前观察到约六秒一次的复位，GATT 在订阅过程中曾断开。下次扫描匹配到 `F2` 后，先启用 `0004` 通知再读取 SWD，成功完成启动。LCD 和串口随后持续运行，BLE 断开后仍可再次连接。
 
-`0x2B88C` 在未设置启动标志时每隔 15 次回调调用 `0x279B0`，约三秒一次。`0x288A8` 每次都以非空广播参数调用 `sd_ble_gap_adv_set_configure`。按 Nordic API，这在同一个广播集仍启用时会返回 `NRF_ERROR_INVALID_STATE`。指令仿真用该返回值验证了第 30 次回调会通过 `0x27B40` 和 `0x27AE4` 写入 `AIRCR` 发出系统复位。第 16 次回调前设置启动标志的对照中，第二次广播配置和复位都没有发生。该机制与台架现象吻合，样机当时的 SVC 返回值尚未直接捕获。[Nordic S140 GAP 函数说明](https://docs.nordicsemi.com/r/bundle/s140_v6.0.0_api/page/group_b_l_e_g_a_p_f_u_n_c_t_i_o_n_s.html)
+`0x2B88C` 在未设置启动标志时每隔 15 次回调调用 `0x279B0`，约三秒一次。`0x288A8` 每次都以非空广播参数调用 `sd_ble_gap_adv_set_configure`。按 Nordic API，这在同一个广播集仍启用时会返回 `NRF_ERROR_INVALID_STATE`。在原固件台架上经 SWD 硬件断点读到，周期计数 `16` 时首次配置和启动的 SVC 均返回 `0`。周期计数 `31` 时再次配置返回 `8`，原固件带着同值进入 `0x27B40`。指令仿真沿用这一返回值，经 `0x27AE4` 写入 `AIRCR` 触发复位。本地记录为 `scratch/f2-advertising-svc-20261201-164826.json`。[Nordic S140 GAP 函数说明](https://docs.nordicsemi.com/r/bundle/s140_v6.0.0_api/page/group_b_l_e_g_a_p_f_u_n_c_t_i_o_n_s.html)
 
-离线候选镜像将 `0x288AA` 起的 8 字节替换为 `08 28 10 D0 00 B1 5C E7`，只在配置广告的 SVC 返回 `NRF_ERROR_INVALID_STATE` 时跳到该函数的成功返回。仿真中首次配置和广播正常，第 30 次回调的重复配置不复位，第 45 次回调在可重新配置时能启动广播。其他配置错误、广播启动失败、模块尚未初始化的错误仍走原处理。两份设置页更新为同一个应用 CRC `DEBCD94E`，原 Bootloader 的 CRC 路径通过。候选只保存在本机 `scratch/f2-advertising-candidate.bin`，尚未写入样机或经过实机无线测试。
+离线候选镜像将 `0x288AA` 起的 8 字节替换为 `08 28 10 D0 00 B1 5C E7`，只在配置广告的 SVC 返回 `NRF_ERROR_INVALID_STATE` 时跳到该函数的成功返回。仿真中首次配置和广播正常，第 30 次回调的重复配置不复位，第 45 次回调在可重新配置时能启动广播。其他配置错误、广播启动失败、模块尚未初始化的错误仍走原处理。两份设置页更新为同一个应用 CRC `DEBCD94E`，原 Bootloader 的 CRC 路径通过。完整候选镜像保存在本机 `scratch/f2-advertising-candidate.bin`，持久刷写尚待验证。
+
+台架用 Cortex-M4 FPB 将两条取指地址对应的机器字临时映射至候选内容。BLE 运行期间无断点停核。未订阅时周期计数经过 `15`、`30`、`45`、`60`。约 13 秒后连接 `F2`，订阅 `0004` 并收到 CRC 正确的 `01 22` 设备信息回复。周期计数推进到 `75`，启动和 LCD 初始化标志均置位。撤销重映射后，独立 SWD 读回确认应用页 `0x28000` 和两份 Bootloader 设置页与备份逐字节一致，硬件断点比较器已清除。实测记录位于本机 `scratch/f2-advertising-remap-20261201-165126.json`。[Arm Cortex-M4 FPB 参考](https://documentation-service.arm.com/static/5fce431be167456a35b36ade#page=82)
 
 ### 实测 GATT
 
