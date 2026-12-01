@@ -157,6 +157,69 @@ class VehicleTransportTests(TestCase):
                 self.assertEqual(device.factory_lines, [] if high else [b"AT^VER\r\n"])
                 self.assertEqual(device.uc.mem_read(0x20003278, 8), pack("<II", high, high))
 
+    def test_factory_read_queries_emit_plain_serial_responses(self):
+        cases = (
+            (b"AT^VER\r\n", b"\r\n+XBVER:9.8.7\r\nOK\r\n"),
+            (b"AT^VER?\r\n", b"\r\n+XBVER:9.8.7\r\nOK\r\n"),
+            (b"AT^BLE?\r\n", b"\r\n+BLE:AABBCCDDEEFF\r\nOK\r\n"),
+            (b"AT^BLE=?\r\n", b"\r\n+BLE:AABBCCDDEEFF\r\nOK\r\n"),
+            (b"AT^BLE\r\n", b"\r\n+BLE:PASS\r\nOK\r\n"),
+            (b"AT^SHUTDOWN?\r\n", b"\r\n+SHUTDOWN:OK\r\nOK\r\n"),
+            (b"AT^EXAMPLE\r\n", b"OK"),
+            (b"AT^UNKNOWN\r\n", b""),
+            (b"at^ver\r\n", b""),
+            (b"AT^VER\n", b""),
+        )
+        for request, response in cases:
+            with self.subTest(request=request):
+                device = Instrument(p016_high=False)
+                device.uc.mem_write(0x2000335A, b"9.8.7\0")
+                device.input_bytes(request[:-1])
+                self.assertEqual(device.factory_lines, [])
+                device.input_bytes(request[-1:])
+                self.assertEqual(device.factory_lines, [request])
+                device.uc.mem_write(SOURCE, pack("<H", len(request)))
+                run(device.uc, 0x2836C, SOURCE, 2)
+                self.assertEqual(device.serial_output, response)
+
+    def test_factory_error_query_checks_slot_one_instead_of_the_fault_index(self):
+        request = b"AT^ERRCODE?\r\n"
+        fault = bytes((1, 2, 3, 4, 5, 6, 7, 1, 0, 0, 0, 0, 0, 50, 0, 0))
+        for slot_one_present in (False, True):
+            with self.subTest(slot_one_present=slot_one_present):
+                device = Instrument(p016_high=False)
+                records = {(0xF006, 1): pack("<4H", 2, 3, 2, 3), (0xF007, 3): fault}
+                if slot_one_present:
+                    records[0xF007, 1] = fault
+                requests = []
+
+                def finish_fds_call(uc, result):
+                    uc.reg_write(UC_ARM_REG_R0, result)
+                    uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+
+                def find_record(uc, _address, _size, _data):
+                    requests.append((uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)))
+                    finish_fds_call(uc, 0 if requests[-1] in records else 10)
+
+                def open_record(uc, _address, _size, _data):
+                    dest = uc.reg_read(UC_ARM_REG_R1)
+                    uc.mem_write(SOURCE + 0x100, records[requests[-1]])
+                    uc.mem_write(dest + 4, pack("<I", SOURCE + 0x100))
+                    finish_fds_call(uc, 0)
+
+                def close_record(uc, _address, _size, _data):
+                    finish_fds_call(uc, 0)
+
+                for address, hook in ((0x30FC4, find_record), (0x30FDC, open_record), (0x30F64, close_record)):
+                    device.uc.hook_add(UC_HOOK_CODE, hook, begin=address, end=address)
+                device.input_bytes(request)
+                device.uc.mem_write(SOURCE, pack("<H", len(request)))
+                run(device.uc, 0x2836C, SOURCE, 2)
+                expected_lookups = [(0xF006, 1)] + [(0xF007, 1)] * (1 if slot_one_present else 2)
+                self.assertEqual(requests, expected_lookups)
+                record = b"\x07\x06\x05\x04\x03\x02\x01\x01" if slot_one_present else b"\r\n\r\n"
+                self.assertEqual(device.serial_output, b"\r\n+ERRCODE:," + record + b"OK\r\n")
+
     def test_escaped_replies_update_the_two_caches_only_after_delimiter(self):
         for target, length, cache in ((MOTOR, 31, MOTOR_CACHE), (BMS, 18, BMS_CACHE)):
             with self.subTest(target=target):

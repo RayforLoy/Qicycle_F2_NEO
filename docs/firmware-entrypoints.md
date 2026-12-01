@@ -34,7 +34,7 @@ python .\inspect_boot_image.py .\backups\f2-original-20261201-152225\flash.read1
 - `0x27700` 配置广告，启用完整设备名，厂商数据 ID 为 `0x0352`，载荷为 10 字节。
 - 启动时安排约 200 ms 周期任务。回调 `0x2B88C` 在状态满足时进入 `0x279B0`，等待状态期间还有计数到 15 后尝试广播的路径。`0x288A8` 和 `0x288BA` 通过 SVC `0x72`、`0x73` 分别配置并启动广告。此路径由固件自动执行。
 - Windows BLE 扫描收到 `F2`，厂商 ID 和数据长度均与镜像一致。WinRT 将广告标记为可连接。
-- `AT^BLE` 在 `0x3D1DC` 的命令表，处理器位于 `0x2F354`。参数分支解析六字节蓝牙地址，并调用持久配置写入路径。
+- 串口工厂命令 `AT^BLE` 的裸命令返回 `PASS`，查询返回固定值 `AABBCCDDEEFF`。参数分支则调用持久地址配置路径。仪表的广播由应用启动路径控制。[串口工厂模式](transport.md#串口工厂模式)
 
 SVC 编号见 [Nordic S140 6.1.0 GAP API](https://docs.nordicsemi.com/r/bundle/s140_v6.1.0_api/page/group_b_l_e_g_a_p_e_n_u_m_e_r_a_t_i_o_n_s.html)。
 
