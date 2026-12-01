@@ -58,4 +58,4 @@ $py = Join-Path $env:LOCALAPPDATA 'QicycleF2Neo\pyocd-venv\Scripts\python.exe'
 
 [`simulation/recovery_image.py`](simulation/recovery_image.py) 在本机镜像中合并已验证的 BLE 广播改动与两项实验性改动，分别处理[缺报后轮询停滞](docs/vehicle-telemetry.md#缺少车身回包后的轮询停滞)和[刹车诊断](docs/firmware-entrypoints.md#刹车诊断)。回归覆盖两类轮询恢复、零档优先、正常和受限的档位请求、灯光、刹车状态和 Bootloader 校验。新增 Thumb 指令位于原应用末页空白区。应用 CRC 覆盖长度增至 `0x20774`，CRC 为 `158EF483`，原 Bootloader 计算的备用区仍从 `0x47000` 开始。
 
-台架当前 Flash 已通过双读。基于该镜像生成的候选、回退 HEX 和页校验在本机 `scratch/f2-limited-recovery-20261201-171403/`。两份 HEX 各包含 `0x28000`、`0x2A000`、`0x2B000`、`0x46000`、`0xFE000`、`0xFF000` 六个完整页，离线应用候选及回退可逐字节还原。UART 修正已通过[实机临时启用与撤销对照](docs/vehicle-telemetry.md#缺少车身回包后的轮询停滞)。合并候选的持久上板测试待确认。
+台架 Flash 已通过双读。基于该镜像生成的候选、回退 HEX 和页校验在本机 `scratch/f2-limited-recovery-20261201-171403/`。两份 HEX 各包含 `0x28000`、`0x2A000`、`0x2B000`、`0x46000`、`0xFE000`、`0xFF000` 六个完整页，离线应用候选及回退可逐字节还原。UART 轮询和刹车诊断均通过临时上板验证，刹车试验使用软件 RX FIFO 回放合成应答。合并候选的持久上板测试待确认。[UART 台架对照](docs/vehicle-telemetry.md#缺少车身回包后的轮询停滞) · [刹车诊断台架对照](docs/firmware-entrypoints.md#独立台架对照)
