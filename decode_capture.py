@@ -25,6 +25,30 @@ def unescape(frame):
     return decoded
 
 
+def vehicle_telemetry(body):
+    """Decode fields traced from a normal UART reply to the instrument UI."""
+    if len(body) < 4 or body[0] != 0x60 or body[2:4] != b"\x24\x01":
+        return None
+    payload = body[4:]
+    if body[1] == 0x02 and len(payload) == 31:
+        return {
+            "source": "motor_controller",
+            "speed_centi_kph": int.from_bytes(payload[6:8], "little"),
+            "distance_counter": int.from_bytes(payload[8:12], "little"),
+            "diagnostic_brake_state": payload[0x1B],
+        }
+    if body[1] == 0x04 and len(payload) == 18:
+        flags = int.from_bytes(payload[9:11], "little")
+        return {
+            "source": "bms",
+            "soc_percent_raw": payload[5],
+            "flags_raw": flags,
+            "charging_bit": bool(flags & 0x0400),
+            "full_charge_bit": bool(flags & 0x0800),
+        }
+    return None
+
+
 def decode_frames(capture, link):
     offset = 0
     *frames, tail = capture.split(bytes((END,)))
@@ -44,6 +68,8 @@ def decode_frames(capture, link):
             record.update(body=body.hex(" "), crc=f"{actual:04x}", crc_ok=actual == expected)
             if actual != expected:
                 record["expected_crc"] = f"{expected:04x}"
+            elif link == "uart" and (telemetry := vehicle_telemetry(body)) is not None:
+                record["telemetry"] = telemetry
         except ValueError as error:
             record.update(raw=frame.hex(" "), error=str(error))
         yield record
