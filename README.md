@@ -63,6 +63,6 @@ $py = Join-Path $env:LOCALAPPDATA 'QicycleF2Neo\pyocd-venv\Scripts\python.exe'
 
 [`simulation/recovery_image.py`](simulation/recovery_image.py) 生成包含 BLE 广播、`0002` 指示订阅、`0004` 调试读写、遥测掉线恢复、刹车诊断、启动提示和英制车速修正的候选镜像。应用长 `0x20BD4`，CRC 为 `AA703B6B`，Bootloader 计算的备用区从 `0x47000` 开始。
 
-[`prepare_f2_release.py`](prepare_f2_release.py) 可从已校验原始镜像导出应用区和 SWD 回退页。当前产物位于本机 `scratch/f2-release-20261201-193001/`，含用于生成签名 OTA 包的 `application.bin` 和 `application.hex`，以及单独的候选变更页、回退页与清单。离线应用候选和回退均通过 CRC，回退后与基线逐字节一致。原厂仪表已通过实机验证可进入 BLE OTA，安装自行构建的应用需要与 Bootloader 信任公钥匹配的签名。完整候选的持久安装待验证。[仪表 BLE OTA](docs/firmware-entrypoints.md#仪表-ble-ota)
+[`prepare_f2_release.py`](prepare_f2_release.py) 可从已校验原始镜像导出应用区和 SWD 回退页。当前产物位于本机 `scratch/f2-release-20261201-193001/`，含用于生成签名 OTA 包的 `application.bin` 和 `application.hex`，以及单独的候选变更页、回退页与清单。已完成一次 SWD 所有者公钥部署，随后通过 BLE OTA 安装恢复版 256。后续可用本机密钥签名应用，并通过 BLE 安装。[仪表 BLE OTA](docs/firmware-entrypoints.md#仪表-ble-ota)
 
 `ble_debug.py` 通过备份中的标识选择本车仪表，使用 BLE 查询控制器和 BMS、读写时钟和灯光请求，以及查询车身更新容量。[命令及协议](docs/ble-queries.md#恢复版调试接口)

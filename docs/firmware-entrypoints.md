@@ -34,11 +34,32 @@ python .\inspect_boot_image.py .\backups\f2-original-20261201-152225\flash.read1
 
 台架向命令对象传入 59 字节应用元数据，并读取对象 CRC 确认完整到达。执行校验返回 `60 04 0B 08`，对应缺少签名。该测试只传初始化对象，应用、引导设置和 FDS 复读一致。原始记录在本机 `scratch/f2-native-dfu-20261201-193001/`。[Nordic DFU 错误码](https://docs.nordicsemi.com/r/bundle/nrf5_sdk_v15.0.0/page/group_nrf_dfu_rescodes.html)
 
-该 Bootloader 从 `0xF7A88` 导入 P‑256 信任公钥，应用 DFU 的硬件版本检查在 `0xF52F8`，值为 52。原 Thumb 仿真以主机 SHA‑256 和 P‑256 运算模拟 CryptoCell。临时所有者密钥签名的应用元数据在原厂公钥下被拒绝，换成该所有者的公钥后被接受，备用区起点为 `0x47000`，数据长度与候选一致。破坏签名后再次被拒绝。实机仍使用原厂公钥。实际安装自建应用需要原厂授权签名，或一次有线部署所有者公钥并验证无线安装与回退。[Nordic 签名验证](https://docs.nordicsemi.com/r/bundle/nrf5_sdk_v15.0.0/page/lib_bootloader_dfu_validation.html)
+该 Bootloader 从 `0xF7A88` 导入 P‑256 信任公钥，应用 DFU 的硬件版本检查在 `0xF52F8`，值为 52。原 Thumb 仿真以主机 SHA‑256 和 P‑256 运算模拟 CryptoCell。临时所有者密钥签名的应用元数据在原厂公钥下被拒绝，换成该所有者的公钥后被接受，备用区起点为 `0x47000`，数据长度与候选一致。破坏签名后再次被拒绝。[Nordic 签名验证](https://docs.nordicsemi.com/r/bundle/nrf5_sdk_v15.0.0/page/lib_bootloader_dfu_validation.html)
 
 `prepare_f2_release.py` 导出仅含应用区的 `application.hex`。Nordic nRF Util 已用临时测试密钥、版本 256、硬件版本 52 和 S140 FWID `0x00AE` 生成签名包。取出的应用数据与导出文件逐字节相同，142 字节签名命令通过安装对应公钥的 Bootloader 仿真。后续 OTA 需使用与仪表上信任公钥对应的私钥。[Nordic OTA 打包工具](https://docs.nordicsemi.com/r/bundle/nrfutil/page/nrfutil-nrf5sdk-tools/nrfutil-nrf5sdk-tools-pkg.html/basic-usage)
 
 [`prepare_owner_dfu.py`](../prepare_owner_dfu.py) 接收 P‑256 公钥并导出 `0xF7000` 的候选页、原厂回退页及校验清单。离线读回验证改动只落在 64 字节公钥范围。工具只生成文件。
+
+### 首次签名安装
+
+2026-12-01 经授权完成一次 SWD 信任公钥部署。目标页由 nRF52840 NVMC 写入，整片读回比对仅有 64 字节公钥发生变化，UICR 与写入前一致。随后，原厂 Bootloader 通过 BLE 接受所有者签名的应用版本 256，逐块校验并接收全部 134,100 字节。应用区读回与签名包逐字节一致，CRC 为 `AA703B6B`，FDS 与升级前一致。常规复位后记录到一次开机脉冲，`8D` 状态与 RTC 可再次读回。应用进入 `DfuTarg` 时使用 FICR 默认 BLE 地址加一，原厂应用使用另一地址。更新脚本依据原始备份和同一设备的 FICR 识别两个阶段。[Nordic NVMC](https://docs.nordicsemi.com/r/bundle/ps_nrf52840/page/nvmc.html)
+
+本机 `scratch/f2-owner-install-20261201-194302/` 包含写入前备份、所有者与原厂公钥页、`recovery-256.zip` 及所有者签名的原厂应用回退包 `factory-application-rollback-257.zip`。回退包对应当前版本 256，内容与原厂应用一致，已通过更新后 Bootloader 的签名仿真。实机保持恢复版。
+
+OTA 完成后，仅通过 BLE 将 RTC 按香港时间校准并读回，切换并恢复灯光请求状态，重新读取车身 `0003` 容量 `120`。真实控制器及 BMS 的联车验证仍待进行。结果保存在同目录 `ota-readback.json` 和 `ble-only-service.json`。
+
+### 后续 OTA
+
+所有者私钥加密保存在本机 `%LOCALAPPDATA%\QicycleF2Neo\dfu-owner\owner-private.dpapi`，由当前 Windows 账户解锁。导出新应用后，用 [`sign_f2_release.ps1`](../sign_f2_release.ps1) 和安装了 `nrf5sdk-tools` 的 nRF Util 生成更高版本的签名包。用 [`install_f2_ota.py`](../install_f2_ota.py) 通过 BLE 安装。每个新包使用新的记录文件。传输中断时，同一个包和同一个记录文件用于续传。
+
+```powershell
+$flash = '.\backups\f2-original-20261201-152225\flash.read1.bin'
+$ficr = '.\backups\f2-original-20261201-152225\ficr.read1.bin'
+$kit = (Resolve-Path .\scratch\nordic-dfu-tools).Path
+$env:NRFUTIL_HOME = Join-Path $kit 'runtime'
+.\sign_f2_release.ps1 -ApplicationHex .\scratch\release\application.hex -Version 257 -Output .\scratch\release\recovery-257.zip -NrfUtil (Join-Path $kit 'nrfutil.exe')
+python .\install_f2_ota.py --flash $flash --ficr $ficr --package .\scratch\release\recovery-257.zip --journal .\scratch\release\ota-257.json
+```
 
 ## BLE 广播
 
