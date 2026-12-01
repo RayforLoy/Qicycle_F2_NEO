@@ -43,7 +43,7 @@ class SessionGatt:
         self.uc.mem_write(0x200032D0, b"\x01\x00")
         self.replies = []
         self.disconnects = []
-        for svc in (0x289F4, 0x29348):
+        for svc in (0x289F4, 0x292D2, 0x29348):
             self.uc.hook_add(UC_HOOK_CODE, self.transmit, begin=svc, end=svc)
         self.uc.hook_add(UC_HOOK_CODE, self.random_bytes, begin=0x34E04, end=0x34E04)
         self.uc.hook_add(UC_HOOK_CODE, self.disconnect, begin=0x39202, end=0x39202)
@@ -143,3 +143,24 @@ class BleSessionTests(TestCase):
         self.assertEqual(gatt.replies[-1], (SESSION_VALUE, 2, b"\x01\xA1\x00"))
         self.assertEqual(gatt.byte(LINK_STATE), 2)
         self.assertEqual(gatt.disconnects, [(1, 0x13)])
+
+    def test_update_capacity_query_is_read_only_on_the_update_characteristic(self):
+        for flash in (self.stock, self.recovery):
+            gatt = SessionGatt(flash)
+            uart_bytes = []
+
+            def record_uart(uc, _address, _size, _data):
+                uart_bytes.append(uc.reg_read(UC_ARM_REG_R0))
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+
+            gatt.uc.hook_add(UC_HOOK_CODE, record_uart, begin=0x27FDC, end=0x27FDC)
+            gatt.gatt_write(UPDATE_CCCD, b"\x01\x00")
+            for requested in (20, 244):
+                body = b"\x00\xD1" + pack(">H", requested)
+                gatt.gatt_write(UPDATE_VALUE, wire(body))
+            gatt.gatt_write(UPDATE_VALUE, wire(b"\x00\xD1\x00"))
+            gatt.gatt_write(UPDATE_VALUE, wire(b"\x00\xD1\x00\xF4", corrupt=True))
+            self.assertEqual(gatt.replies, [(UPDATE_VALUE, 1, b"\x01\xD1\x00\x78")] * 2 +
+                             [(UPDATE_VALUE, 1, b"\x04\xD1\x00"), (UPDATE_VALUE, 1, b"\x08\xD1\x00\xF4")])
+            self.assertFalse(uart_bytes)
+            self.assertEqual(gatt.byte(0x2000328C), 0)

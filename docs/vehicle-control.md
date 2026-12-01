@@ -38,6 +38,12 @@
 
 [`decode_capture.py`](../decode_capture.py) 对 CRC 正确的 `21` 设置帧和四字节应答输出 `uart_control`，包含目标、请求或应答类型，以及适用的灯光、请求档位、关机标志。`FF` 保持项只保留在原始 `body`。应答字段可用于对照串口事务，其头部本身只表明收到对应回复。
 
+## EF1 助力上限与 F2 的接口对照
+
+小米的 EF1 产品说明将助力输出交给车身 MC，iFixit 拆机也在车架主梁里找到独立的 Ananda 控制器。Christopher101 的 EF1 自定义 `MC 019` 项目通过手机 BLE 将 MC 固件送到仪表，仪表作为更新入口。另一份实测记录用四根线将带蓝牙的 EF1 仪表临时接到另一辆车的控制器，更新后接回两车原仪表，改动保留在目标车身。`019` 也用于部分原厂 EF1 版本，需按来源区分。[小米 EF1 产品说明](https://www.mi.com/mibicycle) · [iFixit 拆解第 23 步](https://documents.cdn.ifixit.com/pdf/ifixit/guide_67654_zh.pdf#page=15) · [EF1 社区 MC 版本记录](https://t.me/s/qicyclespain?before=617) · [EF1 仪表桥接实测](https://siego50.wordpress.com/wp-content/uploads/2020/07/deslimitar-qicycle-sin-bluetooth.pdf)
+
+骑记的 F2 故障排查将显示器、控制器和车身线束列为不同部件。本项目的 F2 工程版仪表通过 `02/21` 请求档位，通过 `02/24` 取得速度，还会本地处理故障归零与蜂鸣。仪表 RAM 中的 BLE `85` 设置在已验证路径中没有传到车身。结合 EF1 的实测，F2 的电机助力上限优先查车身 MC。F2 仪表的 BLE `0003` 已能回答 OTA 能力查询，其固件也包含面向 MC 和 BMS 的串口升级路由。工程版控制器是否兼容该路由、是否接受档位 `04`，以及助力上限的位置，需要原车控制器通讯或其固件来确认。[骑记 F2 无助力排查](https://www.qicycle.cn/newsinfo/7287550.html) · [F2 车身控制器配件](https://www.qicycle.com/products/e-bike-controller-for-f2) · [F2 更新通道](transport.md#车身更新通道)
+
 ## 4 档实验与速度提示
 
 原固件 `0x2B7A4` 读取控制器 `02/24` 回包中的车速缓存 `0x20004985`。速度原始值达到 `15000`（`15 km/h`）时，`0x2B7BC` 调用 `0x29ABC(500, 3000, 32767)` 启动蜂鸣。低于阈值时，`0x2B7C8` 以三个零调用同一函数并停止提示。这个阈值分支没有串口发包。BLE 命令 `85` 则把两个大端字节解码为数值，在下限 `15000` 钳位后写入另一处仪表 RAM `0x200031B4`。仿真发送 `10000` 和 `25000` 均收到 `01 85` 回显，分别写入 `15000` 和 `25000`。在测试的启动、车速和档位路径中，该值没有被读取，BLE 写入期间没有 UART 发包。[BLE `85` 仿真](../simulation/test_gear4.py)

@@ -83,6 +83,12 @@ python .\capture_vehicle_link.py --probe '<CMSIS-DAP-ID>' --flash .\backups\f2-o
 
 后两条分支引用同一接收状态 `0x20005AB4`。设备信息与缓存遥测查询已在实机上验证，其他业务和会话流程见后续记录。[BLE 查询与通知分片](ble-queries.md)
 
+### 车身更新通道
+
+`0003` 的 `D1` 是只读能力查询。`0x39FE6` 检查请求有两字节载荷，并在 `01 D1` 后固定返回大端 `00 78`，即 120。台架用请求值 20 和 244 都读到该结果，升级状态、接收偏移及 FDS 一致。原指令仿真也确认无车身 UART 发送。本次只验证能力查询，120 的分块含义仍需与后续传输对照。实测记录在本机 `scratch/f2-ota-capability-20261201-183824/`。[GATT 仿真](../simulation/test_ble_session.py)
+
+`D0` 的头部解析器 `0x2E034` 区分 `mc` 与 `bms`，分别设置目标 `02` 和 `04`。在原指令仿真中，设置目标后由升级用的版本查询 `0x2D5D4` 发出对应的 `02/22` 或 `04/22`。更新串口发送器 `0x2D1C8` 使用车身 UART 的 `0x27FDC` 发送入口。真实控制器和 BMS 的升级应答待联车确认。[目标路由仿真](../simulation/test_vehicle.py)
+
 ## 线上编码
 
 - 两条链路都用 `0xC0` 结束帧。`0xC0` 和 `0xDB` 在帧内分别编码为 `DB DC` 和 `DB DD`。编码位置为 `0x3AF46`，流式解码位置为 `0x3AEB2`。[RFC 1055 字节转义](https://www.rfc-editor.org/rfc/rfc1055)

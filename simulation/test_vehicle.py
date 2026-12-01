@@ -137,6 +137,17 @@ class Instrument:
 
 
 class VehicleTransportTests(TestCase):
+    def test_update_header_selects_the_component_for_the_uart_version_query(self):
+        for header, target in ((b"mc_2_0_0_0_0_", MOTOR), (b"bms_1_0_0_0_0_", BMS)):
+            with self.subTest(target=target):
+                device = Instrument()
+                device.uc.mem_write(SOURCE, header)
+                run(device.uc, 0x2E034, 0, len(header), SOURCE)
+                self.assertEqual(device.uc.reg_read(UC_ARM_REG_R0), 1)
+                self.assertEqual(device.uc.mem_read(0x20005004, 1), bytes((target,)))
+                run(device.uc, 0x2D5D4)
+                self.assertEqual(device.take_request(), bytes((target, 0x22)))
+
     def test_startup_component_records_are_reported_through_ble(self):
         device = Instrument()
         reports = (
