@@ -36,7 +36,7 @@ python .\inspect_boot_image.py .\backups\f2-original-20261201-152225\flash.read1
 
 该 Bootloader 从 `0xF7A88` 导入 P‑256 信任公钥，应用 DFU 的硬件版本检查在 `0xF52F8`，值为 52。原 Thumb 仿真以主机 SHA‑256 和 P‑256 运算模拟 CryptoCell。临时所有者密钥签名的应用元数据在原厂公钥下被拒绝，换成该所有者的公钥后被接受，备用区起点为 `0x47000`，数据长度与候选一致。破坏签名后再次被拒绝。实机仍使用原厂公钥。实际安装自建应用需要原厂授权签名，或一次有线部署所有者公钥并验证无线安装与回退。[Nordic 签名验证](https://docs.nordicsemi.com/r/bundle/nrf5_sdk_v15.0.0/page/lib_bootloader_dfu_validation.html)
 
-`prepare_f2_release.py` 导出仅含应用区的 `application.hex`，供后续使用固件版本、硬件版本 52 和 S140 FWID `0x00AE` 生成签名包。当前候选已通过本地应用 CRC 校验。后续 OTA 需使用与仪表上信任公钥对应的私钥。[Nordic OTA 打包工具](https://docs.nordicsemi.com/r/bundle/nrfutil/page/nrfutil-nrf5sdk-tools/nrfutil-nrf5sdk-tools-pkg.html/basic-usage)
+`prepare_f2_release.py` 导出仅含应用区的 `application.hex`。Nordic nRF Util 已用临时测试密钥、版本 256、硬件版本 52 和 S140 FWID `0x00AE` 生成签名包。取出的应用数据与导出文件逐字节相同，142 字节签名命令通过安装对应公钥的 Bootloader 仿真。后续 OTA 需使用与仪表上信任公钥对应的私钥。[Nordic OTA 打包工具](https://docs.nordicsemi.com/r/bundle/nrfutil/page/nrfutil-nrf5sdk-tools/nrfutil-nrf5sdk-tools-pkg.html/basic-usage)
 
 [`prepare_owner_dfu.py`](../prepare_owner_dfu.py) 接收 P‑256 公钥并导出 `0xF7000` 的候选页、原厂回退页及校验清单。离线读回验证改动只落在 64 字节公钥范围。工具只生成文件。
 

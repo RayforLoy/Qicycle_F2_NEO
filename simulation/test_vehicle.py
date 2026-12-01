@@ -1,6 +1,6 @@
 """Exercise the original instrument's vehicle transport with simulated I/O."""
 
-from binascii import crc_hqx
+from binascii import crc32, crc_hqx
 from struct import pack, unpack
 from unittest import TestCase
 
@@ -147,6 +147,54 @@ class VehicleTransportTests(TestCase):
                 self.assertEqual(device.uc.mem_read(0x20005004, 1), bytes((target,)))
                 run(device.uc, 0x2D5D4)
                 self.assertEqual(device.take_request(), bytes((target, 0x22)))
+
+    def test_body_update_forwards_received_bytes_and_checks_target_crc32(self):
+        firmware = bytes(range(118)) + b"\xC0\xDB"
+        machine = 0x2D6A4
+        state = 0x2000328C
+        for target, header, pages, mode in ((MOTOR, b"mc_2_3_0_1_0_", 16, 3), (BMS, b"bms_1_4_0_1_1_", 4, 4)):
+            for mismatch in (None, "length", "crc"):
+                with self.subTest(target=target, mismatch=mismatch):
+                    device = Instrument()
+                    uc = device.uc
+
+                    def step(op=None, data=b"", reply=None):
+                        run(uc, machine, skip=(0x27D5C, 0x27B40, 0x333D8, 0x3851E), instruction_limit=500_000)
+                        if op is None:
+                            self.assertFalse(device.serial_output)
+                            return
+                        self.assertEqual(device.take_request(), bytes((target, op)) + data)
+                        if reply is not None:
+                            device.receive(uart_reply(target, op, reply))
+
+                    uc.mem_write(SOURCE, header)
+                    run(uc, 0x2E034, len(firmware), len(header), SOURCE)
+                    self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 1)
+                    run(uc, 0x2D670)
+                    uc.mem_write(SOURCE, firmware)
+                    run(uc, 0x2D110, SOURCE, len(firmware))
+                    step()
+                    step(0x22, reply=b"\x00\x01\x00\x02\x00")
+                    step()
+                    step()
+                    step(0x02, pack("<H", pages), b"")
+                    step(0x07, reply=pack("<H", 64))
+                    step()
+                    step(0x01, bytes((mode,)) + pack("<I", len(firmware)), b"")
+                    for start in (0, 64):
+                        step(0x08, firmware[start:start + 64], b"")
+                        run(uc, 0x2E1C8, 0)  # Continue the paced data writes on the stock timer.
+                    step()
+                    reported_length = len(firmware) - int(mismatch == "length")
+                    reported_crc = crc32(firmware) ^ int(mismatch == "crc")
+                    step(0x03, reply=pack("<II", reported_length, reported_crc))
+                    step()
+                    if mismatch:
+                        self.assertEqual(uc.mem_read(state, 1), b"\x12")
+                    else:
+                        step(0x04, reply=b"")
+                        step()
+                        self.assertEqual(device.read32(0x20005058), len(firmware))
 
     def test_startup_component_records_are_reported_through_ble(self):
         device = Instrument()

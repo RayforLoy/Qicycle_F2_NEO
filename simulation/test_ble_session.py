@@ -166,6 +166,36 @@ class BleSessionTests(TestCase):
             self.assertFalse(uart_bytes)
             self.assertEqual(gatt.byte(0x2000328C), 0)
 
+    def test_body_update_chunk_limit_is_smaller_than_the_advertised_capacity(self):
+        for length in (117, 118, 120):
+            with self.subTest(length=length):
+                gatt = SessionGatt(self.stock)
+                gatt.gatt_write(UPDATE_CCCD, b"\x01\x00")
+                gatt.uc.mem_write(0x20003200, b"\x02")  # Synthesize the BMS update mode from its 22 reply.
+                header = b"mc_2_3_0_1_0_"
+                gatt.gatt_write(UPDATE_VALUE, wire(b"\x00\xD0" + pack(">IB", 120, len(header)) + header))
+                self.assertEqual(gatt.replies.pop(), (UPDATE_VALUE, 1, b"\x01\xD0\x00\x00"))
+                self.assertEqual(gatt.byte(0x2000328C), 1)
+                payload = b"\xC0\xDB" + bytes(range(length - 2))
+                packet = wire(b"\x00\xD2" + pack(">IH", 0, length) + payload)
+                for start in range(0, len(packet), 20):
+                    gatt.gatt_write(UPDATE_VALUE, packet[start:start + 20])
+                if length > 117:
+                    self.assertFalse(gatt.replies)
+                    self.assertEqual(bytes(gatt.uc.mem_read(0x200032E8, 4)), bytes(4))
+                    continue
+                self.assertEqual(gatt.replies.pop(), (UPDATE_VALUE, 1, b"\x01\xD2" + pack(">IHH", 0, 117, 0)))
+                self.assertEqual(bytes(gatt.uc.mem_read(0x20005068, 117)), payload)
+
+                # The reply reports the offset and status, and a retry must use the expected offset.
+                packet = wire(b"\x00\xD2" + pack(">IH", 116, 3) + b"xyz")
+                gatt.gatt_write(UPDATE_VALUE, packet)
+                self.assertEqual(gatt.replies.pop(), (UPDATE_VALUE, 1, b"\x01\xD2" + pack(">IHH", 116, 3, 1)))
+                packet = wire(b"\x00\xD2" + pack(">IH", 117, 3) + b"xyz")
+                gatt.gatt_write(UPDATE_VALUE, packet)
+                self.assertEqual(gatt.replies.pop(), (UPDATE_VALUE, 1, b"\x01\xD2" + pack(">IHH", 117, 3, 0)))
+                self.assertEqual(bytes(gatt.uc.mem_read(0x20005068 + 117, 3)), b"xyz")
+
     def test_recovery_debug_reuses_the_business_characteristic_and_frame_crc(self):
         gatt = SessionGatt(self.recovery)
         request = wire(b"\x00\x8D\x00")
