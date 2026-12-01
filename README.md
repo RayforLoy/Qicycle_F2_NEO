@@ -49,7 +49,7 @@ $py = Join-Path $env:LOCALAPPDATA 'QicycleF2Neo\pyocd-venv\Scripts\python.exe'
 | 分组 | 本地覆盖 | 台架验证与待测项 |
 | --- | --- | --- |
 | [启动与广播](simulation/test_boot.py) | 11 项。CRC 覆盖范围、设置页选择、原版复位、候选重试、三页变更和回退 | 实机临时重映射跨过原复位窗口，随后 BLE 查询成功。持久写入和断电重启待测。 |
-| [显示与 BLE](simulation/test_display.py) | 9 项。纯色全帧、背光、单位、通知分片、日历 I²C、诊断时限、车速及电量相关画面 | 台架比对纯色、背光、RTC，以及合成回包驱动的车速、充电画面、缓存和 BLE。日历写入和整车遥测驱动的画面待测。 |
+| [显示与 BLE](simulation/test_display.py) | 9 项。纯色全帧、背光、单位、通知分片、日历 I²C、诊断时限、车速及电量相关画面 | 台架验证纯色、背光、BLE 校时，以及合成回包驱动的车速、充电画面、缓存和 BLE。整车遥测驱动的画面待测。 |
 | [车辆通信与控制](simulation/test_vehicle.py) | 19 项。UART 队列、遥测、异常帧、工厂查询、实体按键、档位、灯光、刹车缓存、轮询停滞及关机引脚配置 | 台架捕获档位、灯光、轮询、连续零档及关机帧，并回放工厂查询。真实回复、整车执行结果及 `KEY` 电平待测。 |
 
 本轮独立 12 V 台架复核的日志在本地 `scratch/f2-simulation-bench-20261201-165703/`。8 秒内收到 40 条 CRC 正确的 TX 轮询，共 30 条 `02/24` 和 10 条 `04/24`，RX FIFO 为空。候选与回退的三页 HEX 文件和验证清单位于本地 `scratch/f2-advertising-three-pages/`。用两份 HEX 在后续 SWD 转储上顺次模拟应用和回退，启动 CRC 均正确，回退后完整镜像逐字节一致。
