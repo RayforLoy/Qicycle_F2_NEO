@@ -32,3 +32,23 @@ Flash SHA-256 为 `90f7e9916b788ad098954f3500df7f37d995ae0588a61b5dc536827cef4a9
 - [实体按键、BLE 控制与关机流程](docs/vehicle-control.md)
 - [实机 BLE 设备信息与遥测查询](docs/ble-queries.md)
 - [骑行及故障历史、离线导出](docs/history.md)
+
+## 本地仿真与台架验证
+
+`simulation` 用 Unicorn 2.1.4 执行备份中的 Cortex-M4 Thumb 指令，校验 MBR、SoftDevice、应用和 Bootloader 代码段，并用原固件的加载表初始化 RAM。测试按用例模拟无线 SVC、UART 驱动、按键时钟、LCD 和 FDS 等外设边界。控制器与 BMS 的回复由测试构造。使用当前项目的 Python 3.12 环境可运行全部用例：
+
+```powershell
+$py = Join-Path $env:LOCALAPPDATA 'QicycleF2Neo\pyocd-venv\Scripts\python.exe'
+& $py -m simulation -v
+& $py -m simulation --flash .\scratch\f2-after-ble-validation-20261201-164035\flash.read1.bin
+```
+
+首次备份与后续 SWD 双读镜像均通过全部 32 项测试。
+
+| 分组 | 本地覆盖 | 台架验证与待测项 |
+| --- | --- | --- |
+| [启动与广播](simulation/test_boot.py) | 11 项。CRC 覆盖范围、设置页选择、原版复位、候选重试、三页变更和回退 | 实机临时重映射跨过原复位窗口，随后 BLE 查询成功。持久写入和断电重启待测。 |
+| [显示与 BLE](simulation/test_display.py) | 8 项。纯色全帧、背光、单位、通知分片、日历 I²C、诊断时限、车速及电量相关画面 | 台架比对五种帧缓冲、纯色退出及背光往返。日历写入和非零车身遥测驱动的画面待测。 |
+| [车辆通信与控制](simulation/test_vehicle.py) | 13 项。UART 队列、两类遥测回包、异常帧、超时、物理按键映射、档位和灯光 | 台架捕获档位、灯光和两类轮询请求。真实回复、整车执行结果及 `KEY` 电平待测。 |
+
+本轮独立 12 V 台架复核的日志在本地 `scratch/f2-simulation-bench-20261201-165703/`。8 秒内收到 40 条 CRC 正确的 TX 轮询，共 30 条 `02/24` 和 10 条 `04/24`，RX FIFO 为空。候选与回退的三页 HEX 文件和验证清单位于本地 `scratch/f2-advertising-three-pages/`。用两份 HEX 在后续 SWD 转储上顺次模拟应用和回退，启动 CRC 均正确，回退后完整镜像逐字节一致。

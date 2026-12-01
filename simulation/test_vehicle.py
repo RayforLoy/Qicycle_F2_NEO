@@ -1,0 +1,350 @@
+"""Exercise the original instrument's vehicle transport with simulated I/O."""
+
+from binascii import crc_hqx
+from struct import pack, unpack
+from unittest import TestCase
+
+from unicorn import UC_HOOK_CODE
+from unicorn.arm_const import (
+    UC_ARM_REG_LR,
+    UC_ARM_REG_PC,
+    UC_ARM_REG_R0,
+    UC_ARM_REG_R1,
+    UC_ARM_REG_R2,
+    UC_ARM_REG_R3,
+)
+
+from decode_capture import decode_frames
+from simulation.machine import SOURCE, cpu, initialize_ram, run
+
+
+MOTOR = 0x02
+BMS = 0x04
+MOTOR_CACHE = 0x2000497F
+BMS_CACHE = 0x200049B1
+UART_FLAGS = 0x20004B84
+UART_WAITING = 0x20004B88
+UART_TIMEOUT_MS = 0x20003284
+RX_FIFO_WRITE_COUNT = 0x200042DC
+SOC = BMS_CACHE + 5
+GPIO_INPUT = 0x50000510
+RTC_COUNTER = 0x40024504
+POLL = 0x2BBD4
+BOOT_PROBES = (
+    (MOTOR, 0x22, 5),
+    (BMS, 0x22, 5),
+    (MOTOR, 0x23, 15),
+    (BMS, 0x23, 15),
+    (BMS, 0x24, 18),
+)
+
+
+def encode_frame(body, byteorder, *, bad_crc=False):
+    checksum = crc_hqx(body, 0xFFFF) ^ int(bad_crc)
+    packet = body + checksum.to_bytes(2, byteorder)
+    return packet.replace(b"\xDB", b"\xDB\xDD").replace(b"\xC0", b"\xDB\xDC") + b"\xC0"
+
+
+def uart_reply(target, opcode=0x24, payload=b"", *, status=1):
+    return bytes((0x60, target, opcode, status)) + payload
+
+
+def assist_request(level):
+    return bytes((MOTOR, 0x21, 0xFF, level)) + b"\xFF" * 6
+
+
+def light_request(target, state):
+    return bytes((target, 0x21, state)) + b"\xFF" * 7
+
+
+class Instrument:
+    def __init__(self, *, p016_high=True):
+        self.uc = cpu()
+        initialize_ram(self.uc)
+        self.uc.mem_map(0x40024000, 0x1000)
+        self.uc.mem_map(0x50000000, 0x1000)
+        self.set_p016(p016_high)
+        run(self.uc, 0x2E974)  # Sample the mode pin.
+        run(self.uc, 0x2C8B8)  # Set up the UART frame decoder.
+        run(self.uc, 0x27B7A, 0, 0x20004DBC, 256, 0x200042D0)
+        run(self.uc, 0x390F0)  # Set up the BLE frame decoder.
+        self.uc.mem_write(0x20003168, pack("<I", 0x2CDDD))  # RX FIFO handler.
+        self.uc.mem_write(0x20003438, b"\x01")  # Display awake.
+        self.uc.mem_write(0x20003435, b"\x01")  # Initial assist level.
+        self.serial_output = bytearray()
+        self.notifications = []
+        self.timer_ticks = []
+        self.factory_lines = []
+        for address in (0x27FDC, 0x35150, 0x27E48, 0x27DF4, 0x27BC0, 0x39224):
+            self.uc.hook_add(UC_HOOK_CODE, self.peripheral_boundary, begin=address, end=address)
+
+    def set_p016(self, high):
+        self.uc.mem_write(GPIO_INPUT, pack("<I", int(high) << 16))
+
+    def peripheral_boundary(self, uc, address, _size, _data):
+        if address == 0x27FDC:
+            # Record each encoded byte sent to the UART driver.
+            self.serial_output.append(uc.reg_read(UC_ARM_REG_R0))
+        elif address == 0x27DF4:
+            self.timer_ticks.append(uc.reg_read(UC_ARM_REG_R1))
+        elif address == 0x27BC0 and uc.reg_read(UC_ARM_REG_R2) == 0x2836D:
+            ptr = uc.reg_read(UC_ARM_REG_R0)
+            length, = unpack("<H", uc.mem_read(ptr, 2))
+            self.factory_lines.append(bytes(uc.mem_read(0x20004A70, length)))
+        elif address == 0x39224:
+            header = bytes((uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)))
+            ptr, length = uc.reg_read(UC_ARM_REG_R2), uc.reg_read(UC_ARM_REG_R3)
+            self.notifications.append(header + bytes(uc.mem_read(ptr, length)))
+        uc.reg_write(UC_ARM_REG_R0, 0)
+        uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+
+    def input_bytes(self, data):
+        self.uc.mem_write(SOURCE, pack("<II", 1, SOURCE + 8))
+        for octet in data:
+            self.uc.mem_write(SOURCE + 8, bytes((octet,)))
+            run(self.uc, 0x3BF64, SOURCE, 0)
+
+    def receive(self, body, *, bad_crc=False):
+        self.input_bytes(encode_frame(body, "little", bad_crc=bad_crc))
+
+    def query(self, target, opcode=0x24):
+        run(self.uc, 0x2C090, target, opcode, 0, 0)
+
+    def take_wire_frame(self):
+        end = self.serial_output.index(0xC0) + 1
+        wire = bytes(self.serial_output[:end])
+        del self.serial_output[:end]
+        return wire
+
+    def take_request(self):
+        record, = decode_frames(self.take_wire_frame(), "uart")
+        if not record.get("crc_ok"):
+            raise AssertionError(record)
+        return bytes.fromhex(record["body"])
+
+    def read32(self, address):
+        return unpack("<I", self.uc.mem_read(address, 4))[0]
+
+    def ble_command(self, body, *, bad_crc=False):
+        packet = encode_frame(body, "big", bad_crc=bad_crc)
+        self.uc.mem_write(SOURCE, packet)
+        self.uc.mem_write(SOURCE + 0x100, b"\x01" + bytes(15) + pack("<IH", SOURCE, len(packet)))
+        run(self.uc, 0x39624, SOURCE + 0x100, skip=(0x3851E, 0x3853A, 0x32FB4, 0x31698))
+
+
+class VehicleTransportTests(TestCase):
+    def test_telemetry_requests_match_wire_bytes_observed_at_the_bench(self):
+        device = Instrument()
+        for target, expected, length in (
+            (MOTOR, "02 24 8B 1F C0", 31),
+            (BMS, "04 24 2D B5 C0", 18),
+        ):
+            with self.subTest(target=target):
+                device.query(target)
+                self.assertEqual(device.take_wire_frame(), bytes.fromhex(expected))
+                device.receive(uart_reply(target, payload=bytes(length)))
+
+    def test_receive_mode_is_latched_from_gpio_at_initialization(self):
+        for high in (False, True):
+            with self.subTest(p016_high=high):
+                device = Instrument(p016_high=high)
+                device.set_p016(not high)
+                device.input_bytes(b"AT^VER\r\n")
+                self.assertEqual(device.factory_lines, [] if high else [b"AT^VER\r\n"])
+                self.assertEqual(device.uc.mem_read(0x20003278, 8), pack("<II", high, high))
+
+    def test_escaped_replies_update_the_two_caches_only_after_delimiter(self):
+        for target, length, cache in ((MOTOR, 31, MOTOR_CACHE), (BMS, 18, BMS_CACHE)):
+            with self.subTest(target=target):
+                device = Instrument()
+                device.query(target)
+                self.assertEqual(device.take_request(), bytes((target, 0x24)))
+                payload = b"\xC0\xDB" + bytes(range(2, length))
+                wire = encode_frame(uart_reply(target, payload=payload), "little")
+                self.assertIn(b"\xDB\xDC\xDB\xDD", wire)
+                device.input_bytes(wire[:-1])
+                self.assertEqual(device.uc.mem_read(cache, length), bytes(length))
+                device.input_bytes(wire[-1:])
+                self.assertEqual(device.uc.mem_read(cache, length), payload)
+                self.assertEqual(device.uc.mem_read(UART_WAITING, 1), b"\x00")
+                self.assertEqual(device.read32(RX_FIFO_WRITE_COUNT), len(wire))
+
+    def test_reply_validation_clears_waiting_transaction_without_updating_cache(self):
+        payload = bytes(range(31))
+        valid = uart_reply(MOTOR, payload=payload)
+        for label, body, bad_crc, flag in (
+            ("wrong target", uart_reply(BMS, payload=bytes(18)), False, 0x80),
+            ("wrong opcode", uart_reply(MOTOR, 0x22, bytes(5)), False, 0x100),
+            ("bad CRC", valid, True, 0x200),
+            ("invalid status", uart_reply(MOTOR, payload=payload, status=2), False, 0x400),
+            ("truncated reply", valid[:3], False, 0x08),
+        ):
+            with self.subTest(case=label):
+                device = Instrument()
+                device.receive(valid)  # No matching transaction yet.
+                self.assertEqual(device.uc.mem_read(MOTOR_CACHE, 31), bytes(31))
+                device.query(MOTOR)
+                self.assertEqual(device.take_request(), b"\x02\x24")
+                device.receive(body, bad_crc=bad_crc)
+                self.assertEqual(device.uc.mem_read(MOTOR_CACHE, 31), bytes(31))
+                self.assertEqual(device.uc.mem_read(BMS_CACHE, 18), bytes(18))
+                self.assertEqual(device.read32(UART_FLAGS), flag)
+                self.assertEqual(device.uc.mem_read(UART_WAITING, 1), b"\x00")
+                device.receive(valid)
+                self.assertEqual(device.uc.mem_read(MOTOR_CACHE, 31), bytes(31))
+                device.query(MOTOR)
+                self.assertEqual(device.take_request(), b"\x02\x24")
+                device.receive(valid)
+                self.assertEqual(device.uc.mem_read(MOTOR_CACHE, 31), payload)
+
+    def test_180_ms_timeout_discards_reply_without_another_waiting_request(self):
+        device = Instrument()
+        device.uc.mem_write(UART_TIMEOUT_MS, pack("<I", 180))
+        device.query(MOTOR)
+        self.assertEqual(device.timer_ticks[-1], 5898)
+        run(device.uc, 0x2CEFC, 0)  # Deliver the timeout event.
+        self.assertEqual(device.read32(UART_FLAGS), 0x20)
+        self.assertEqual(device.uc.mem_read(UART_WAITING, 1), b"\x00")
+        device.receive(uart_reply(MOTOR, payload=bytes(range(31))))
+        self.assertEqual(device.uc.mem_read(MOTOR_CACHE, 31), bytes(31))
+
+    def test_startup_then_polls_motor_three_times_per_bms_request(self):
+        device = Instrument()
+        for target, opcode, length in BOOT_PROBES:
+            run(device.uc, POLL)
+            self.assertEqual(device.take_request(), bytes((target, opcode)))
+            device.receive(uart_reply(target, opcode, b"\x01" + bytes(length - 1)))
+        run(device.uc, POLL)
+        self.assertEqual(device.take_request(), b"\x02\x24")
+        device.receive(uart_reply(MOTOR, payload=bytes(31)))
+        device.uc.mem_write(0x20003214, b"\x01")  # Display initialized.
+        for target in (MOTOR, BMS, MOTOR, MOTOR, MOTOR, BMS):
+            run(device.uc, POLL)
+            self.assertEqual(device.take_request(), bytes((target, 0x24)))
+            device.receive(uart_reply(target, payload=bytes(31 if target == MOTOR else 18)))
+
+    def test_polling_on_isolated_bench_continues_without_replies(self):
+        device = Instrument()
+        device.uc.mem_write(UART_TIMEOUT_MS, pack("<I", 180))
+        device.uc.mem_write(0x20003214, b"\x01")  # Started by subscribing to BLE.
+        retries = [bytes((target, opcode)) for target, opcode, _ in BOOT_PROBES for _ in range(3)]
+        repeat = [b"\x02\x24"] * 3 + [b"\x04\x24"]
+        observed = []
+        for _ in range(len(retries) + 4 * len(repeat)):
+            run(device.uc, POLL)
+            observed.append(device.take_request())
+            self.assertEqual(device.uc.mem_read(UART_WAITING, 1), b"\x01")
+            run(device.uc, 0x2CEFC, 0)
+            self.assertEqual(device.read32(UART_FLAGS), 0x20)
+        self.assertEqual(observed, retries + repeat * 4)
+        self.assertEqual(device.read32(RX_FIFO_WRITE_COUNT), 0)
+
+    def test_received_speed_and_bms_status_are_used_by_application(self):
+        device = Instrument()
+        motor = bytearray(31)
+        motor[6:8] = pack("<H", 2734)
+        bms = bytearray(18)
+        bms[5] = 63
+        bms[9:11] = pack("<H", 0x0400)
+        for target, payload in ((MOTOR, motor), (BMS, bms)):
+            device.query(target)
+            self.assertEqual(device.take_request(), bytes((target, 0x24)))
+            device.receive(uart_reply(target, payload=bytes(payload)))
+        metric_display, = run(device.uc, 0x2B478, skip=(0x334FC,))
+        self.assertEqual(metric_display[:2], (0x334FC, 27))
+        device.uc.mem_write(0x20003434, b"\x01")
+        imperial_display, = run(device.uc, 0x2B478, skip=(0x334FC,))
+        self.assertEqual(imperial_display[:2], (0x334FC, 16))
+        self.assertEqual(device.uc.mem_read(0x2000321A, 1), b"\x01")
+        self.assertIn((0x328E0, 0, 0), run(device.uc, 0x2B400, skip=(0x328E0,)))
+        device.uc.mem_write(BMS_CACHE + 9, pack("<H", 0x0C00))
+        run(device.uc, 0x2B4EC)
+        self.assertEqual(device.uc.mem_read(SOC, 1), b"\x64")
+        self.assertIn((0x328E0, 100, 0), run(device.uc, 0x2B400, skip=(0x328E0,)))
+
+
+class VehicleControlTests(TestCase):
+    def test_bench_ble_assist_and_light_transactions(self):
+        device = Instrument()
+        device.uc.mem_write(0x20003435, b"\x02")
+        for operation, expected in ((1, 3), (2, 2)):
+            device.ble_command(bytes((0, 0x26, operation, 1)))
+            self.assertEqual(device.notifications[-1], bytes((1, 0x26, operation, 1)))
+            self.assertEqual(device.take_request(), assist_request(expected))
+            device.receive(uart_reply(MOTOR, 0x21))
+        for light_state in (1, 0):
+            device.ble_command(b"\x00\x26\x04\x01")
+            self.assertEqual(device.notifications[-1], b"\x01\x26\x04\x01")
+            self.assertEqual(device.take_request(), light_request(MOTOR, light_state))
+            self.assertFalse(device.serial_output)
+            device.receive(uart_reply(MOTOR, 0x21))
+            self.assertEqual(device.take_request(), light_request(BMS, light_state))
+            device.receive(uart_reply(BMS, 0x21))
+            self.assertFalse(device.serial_output)
+
+    def test_physical_short_release_and_both_long_press_handlers(self):
+        device = Instrument()
+        device.uc.mem_write(RTC_COUNTER, pack("<I", 20000))
+        run(device.uc, 0x29934, skip=(0x27D5C, 0x27A24, 0x279F8, 0x27B40))
+        skipped_io = (0x3851E, 0x32FB4)
+        run(device.uc, 0x2982C, 0x19, 1, skip=skipped_io)
+        self.assertFalse(device.serial_output)
+        self.assertEqual(device.timer_ticks[-1], 49152)
+        run(device.uc, 0x2982C, 0x19, 0, skip=skipped_io)
+        self.assertEqual(device.take_request(), assist_request(2))
+        device.receive(uart_reply(MOTOR, 0x21))
+        for key, timer_callback, expected in ((0x18, 0x29720, 1), (0x19, 0x297CC, 0)):
+            run(device.uc, 0x2982C, key, 1, skip=skipped_io)
+            run(device.uc, timer_callback, 0, skip=skipped_io)
+            self.assertEqual(device.take_request(), light_request(MOTOR, expected))
+            run(device.uc, 0x2982C, key, 0, skip=skipped_io)
+            device.receive(uart_reply(MOTOR, 0x21))
+            self.assertEqual(device.take_request(), light_request(BMS, expected))
+            device.receive(uart_reply(BMS, 0x21))
+            self.assertFalse(device.serial_output)
+
+    def test_pending_same_target_control_is_replaced_by_latest(self):
+        device = Instrument()
+        device.ble_command(bytes.fromhex("00 26 01 01 01 01 02 01"))
+        self.assertEqual(device.notifications, [bytes.fromhex("01 26 01 01 01 01 02 01")])
+        self.assertEqual(device.take_request(), assist_request(2))
+        self.assertFalse(device.serial_output)
+        device.receive(uart_reply(MOTOR, 0x21))
+        self.assertEqual(device.take_request(), assist_request(2))
+        device.receive(uart_reply(MOTOR, 0x21))
+        self.assertFalse(device.serial_output)
+
+    def test_ble_rejects_bad_frames_and_success_can_be_only_an_echo(self):
+        device = Instrument()
+        device.ble_command(bytes.fromhex("00 26 01"))
+        device.ble_command(bytes.fromhex("00 26 01 01"), bad_crc=True)
+        self.assertEqual(device.notifications, [bytes.fromhex("04 26 01"), bytes.fromhex("08 26 01 01")])
+        self.assertFalse(device.serial_output)
+        for address, value in ((0x20003438, 0), (0x2000328C, 1), (MOTOR_CACHE + 0x0F, 1)):
+            with self.subTest(address=hex(address)):
+                device = Instrument()
+                device.uc.mem_write(address, bytes((value,)))
+                device.ble_command(bytes.fromhex("00 26 01 01"))
+                self.assertEqual(device.notifications, [bytes.fromhex("01 26 01 01")])
+                self.assertFalse(device.serial_output)
+
+    def test_firmware_gates_assist_on_valid_low_battery_charging_and_faults(self):
+        for valid, soc, flags, fault, expected in (
+            (False, 5, 0, 0, 2),
+            (True, 5, 0, 0, 0),
+            (True, 6, 0, 0, 2),
+            (True, 50, 0x0400, 0, 0),
+            (True, 50, 0x0010, 0, 0),
+            (True, 50, 0x0040, 0, 2),
+            (True, 50, 0xFFFF, 0, 0),  # Charging is checked before the low-byte mask.
+            (True, 50, 0, 7, 0),
+            (True, 50, 0, 0xFF, 2),
+        ):
+            with self.subTest(valid=valid, soc=soc, flags=flags, fault=fault):
+                device = Instrument()
+                device.uc.mem_write(0x2000321A, bytes((valid,)))
+                device.uc.mem_write(SOC, bytes((soc,)))
+                device.uc.mem_write(BMS_CACHE + 9, pack("<H", flags))
+                device.uc.mem_write(MOTOR_CACHE + 0x15, bytes((fault,)))
+                device.ble_command(bytes.fromhex("00 26 01 01"))
+                self.assertEqual(device.take_request(), assist_request(expected))
