@@ -12,8 +12,21 @@
 | `0x26000` | 应用向量表，复位入口 `0x263C4` |
 | `0x47000` | 与 `0x26000` 起的 33 个 Flash 页逐页一致，向量仍指向 `0x26000` 区域 |
 | `0xF1000` | Bootloader 向量表，UICR `0x10001014` 指向此处。引导程序含 `DfuTarg` 字样 |
+| `0xFF000`、`0xFE000` | Nordic DFU v1 设置页和备份，两页在原始镜像中逐字节一致 |
 
 SoftDevice 识别依据见 [Nordic Bootloader Information](https://docs.nordicsemi.com/r/bundle/nrf5_sdk_v15.2.0/page/group_nrf_bootloader_info.html) 和 [Nordic S140 发布说明](https://devzone.nordicsemi.com/cfs-file/__key/support-attachments/beef5d1b77644c448dabff31668f3a47-6f0f91ffb34b4a8b9decf66384ca75db/s140_5F00_nrf52_5F00_6.1.1_5F00_release_2D00_notes.pdf#page=4)。
+
+### Bootloader 应用校验
+
+设置页偏移 `0x18`、`0x1C`、`0x20` 分别记录主应用长度 `0x20644`、CRC-32 `D8F8F485` 和有效应用标志 `1`。`0xF4910` 从 SoftDevice 信息定位应用区 `0x26000`。在要求校验应用内容时，`0xF48DC` 对 `0x26000–0x46643` 调用 `0xF381C` 计算 CRC-32。备用应用内容从 `0x47000` 开始，设置页中的 `bank_1.code=0` 表示当前无待启用的第二个应用。[Nordic DFU v1 设置结构](https://docs.nordicsemi.com/r/bundle/nrf5_sdk_v15.0.0/page/structnrf_dfu_settings_t.html)
+
+`0xF3858` 检查设置页首字的 CRC-32，其覆盖偏移 `0x04–0x5B`。当两份设置均通过 CRC 时，`0xF4EE8` 还比较 `0x04–0x57` 和 `0x5C–0x15B`。用原 Thumb 指令仿真验证了三种情况。两份设置一致时，主应用通过校验。主设置有效但与同样有效的备份不一致时，Bootloader 选用备份。若备份仍保存旧应用的 CRC，这会导致修改后的应用校验失败。主设置的 CRC 损坏而备份有效时，也会选用备份。存储初始化和写回在外设边界截获。
+
+[`inspect_boot_image.py`](../inspect_boot_image.py) 可读取 1 MiB SWD 镜像，检查两份设置、所选设置页及应用 CRC，并比较备用区字节。首次备份与测试后双读的备份都通过校验。
+
+```powershell
+python .\inspect_boot_image.py .\backups\f2-original-20261201-152225\flash.read1.bin
+```
 
 ## BLE 广播
 
@@ -30,6 +43,8 @@ SVC 编号见 [Nordic S140 6.1.0 GAP API](https://docs.nordicsemi.com/r/bundle/s
 仪表与控制器分离时，一次软重启后，在业务通知订阅成功前观察到约六秒一次的复位，GATT 在订阅过程中曾断开。下次扫描匹配到 `F2` 后，先启用 `0004` 通知再读取 SWD，成功完成启动。LCD 和串口随后持续运行，BLE 断开后仍可再次连接。
 
 `0x2B88C` 在未设置启动标志时每隔 15 次回调调用 `0x279B0`，约三秒一次。`0x288A8` 每次都以非空广播参数调用 `sd_ble_gap_adv_set_configure`。按 Nordic API，这在同一个广播集仍启用时会返回 `NRF_ERROR_INVALID_STATE`。指令仿真用该返回值验证了第 30 次回调会通过 `0x27B40` 和 `0x27AE4` 写入 `AIRCR` 发出系统复位。第 16 次回调前设置启动标志的对照中，第二次广播配置和复位都没有发生。该机制与台架现象吻合，样机当时的 SVC 返回值尚未直接捕获。[Nordic S140 GAP 函数说明](https://docs.nordicsemi.com/r/bundle/s140_v6.0.0_api/page/group_b_l_e_g_a_p_f_u_n_c_t_i_o_n_s.html)
+
+离线候选镜像将 `0x288AA` 起的 8 字节替换为 `08 28 10 D0 00 B1 5C E7`，只在配置广告的 SVC 返回 `NRF_ERROR_INVALID_STATE` 时跳到该函数的成功返回。仿真中首次配置和广播正常，第 30 次回调的重复配置不复位，第 45 次回调在可重新配置时能启动广播。其他配置错误、广播启动失败、模块尚未初始化的错误仍走原处理。两份设置页更新为同一个应用 CRC `DEBCD94E`，原 Bootloader 的 CRC 路径通过。候选只保存在本机 `scratch/f2-advertising-candidate.bin`，尚未写入样机或经过实机无线测试。
 
 ### 实测 GATT
 
