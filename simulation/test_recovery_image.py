@@ -24,6 +24,8 @@ LOCAL_GEAR = 0x20003435
 MOTOR_MARKER = 0x2000496E
 DIAGNOSTIC_MODE = 0x20003208
 DIAGNOSTIC_IO = (0x333D8, 0x2CF3C, 0x2AAB4, 0x3ACE8, 0x3ADD8)
+TIMEOUT_FLAGS = 0x20003281
+TIMEOUT_COUNTS = 0x20003288
 ZERO = assist_request(0)
 
 
@@ -212,3 +214,43 @@ class RecoveryImageTests(TestCase):
                             expected = expected[:3] + b"\x00" + expected[4:]
                         self.assertEqual(device.take_request(), expected)
                         device.receive(uart_reply(target, 0x21))
+
+    def test_stock_and_candidate_preserve_cached_telemetry_after_valid_links_go_silent(self):
+        motor = bytearray(31)
+        motor[0x1A] = 0xA7
+        battery = bytearray(18)
+        battery[:2] = pack("<H", 370)
+        battery[5] = 79
+        for label, flash in (("stock", self.stock), ("candidate", self.candidate)):
+            with self.subTest(image=label):
+                device = dashboard_fixture(flash, ticks=310)
+                for target, opcode, payload in ((MOTOR, 0x23, b"A" * 15),
+                                                (MOTOR, 0x24, motor), (BMS, 0x24, battery)):
+                    device.query(target, opcode)
+                    self.assertEqual(device.take_request(), bytes((target, opcode)))
+                    device.receive(uart_reply(target, opcode, payload))
+
+                initial_caches = (bytes(device.uc.mem_read(MOTOR_CACHE, 31)), bytes(device.uc.mem_read(BMS_CACHE, 18)))
+                for target, timeout_bit in ((MOTOR, 2), (BMS, 1)):
+                    for failed in range(1, 12):
+                        device.query(target)
+                        self.assertEqual(device.take_request(), bytes((target, 0x24)))
+                        run(device.uc, 0x2CEFC, 0)
+                        self.assertEqual(device.uc.mem_read(TIMEOUT_FLAGS, 1)[0] & timeout_bit,
+                                         timeout_bit if failed == 11 else 0)
+                self.assertEqual(bytes(device.uc.mem_read(TIMEOUT_COUNTS, 2)), b"\x0A\x0A")
+                self.assertEqual((bytes(device.uc.mem_read(MOTOR_CACHE, 31)), bytes(device.uc.mem_read(BMS_CACHE, 18))),
+                                 initial_caches)
+                self.assertEqual(device.uc.mem_read(MOTOR_MARKER, 1), b"A")
+
+                device.ble_command(bytes.fromhex("00 24 00 A0"))
+                self.assertEqual(device.notifications.pop()[4 + 0x1A], 0xA7)
+                device.ble_command(bytes.fromhex("00 24 00 B0"))
+                self.assertEqual(device.notifications.pop()[4 + 5], 79)
+                self.assertNotIn(0x3000, dashboard(device))
+
+                run(device.uc, 0x2CEFC, 0)
+                device.query(BMS)
+                device.receive(uart_reply(BMS, payload=b"\x00"))
+                self.assertEqual(device.uc.mem_read(TIMEOUT_FLAGS, 1), b"\x02")
+                self.assertEqual(bytes(device.uc.mem_read(BMS_CACHE, 18)), initial_caches[1])
