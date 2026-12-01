@@ -10,11 +10,15 @@ from PIL import Image
 
 SIZE = (128, 160)
 BOOT_BITMAP = 0x3DA44
-FLASH_SHA256 = "90f7e9916b788ad098954f3500df7f37d995ae0588a61b5dc536827cef4a9608"
+FLASH_SIZE = 0x100000
+APP_START, APP_END = 0x26000, 0x47000
+APP_SHA256 = "61b0aaeac5b9980b7667a4726ea821387db31e34323f1ae6262a92bfe38d97ca"
 
 
 def boot_bitmap(flash):
-    if hashlib.sha256(flash).hexdigest() != FLASH_SHA256:
+    if len(flash) != FLASH_SIZE:
+        raise ValueError("expected exactly 1048576 flash bytes")
+    if hashlib.sha256(flash[APP_START:APP_END]).hexdigest() != APP_SHA256:
         raise ValueError("boot bitmap offset applies to the verified F2 engineering firmware")
     width, height = struct.unpack_from("<HH", flash, BOOT_BITMAP + 2)
     if (width, height) != SIZE:
