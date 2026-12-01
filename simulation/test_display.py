@@ -16,7 +16,7 @@ from unicorn.arm_const import (
 )
 
 from decode_capture import decode_frames
-from simulation.machine import RAM, cpu, initialize_ram, run
+from simulation.machine import RAM, SOURCE, cpu, initialize_ram, run
 
 
 _SERVICE = RAM + 0x20000
@@ -243,6 +243,40 @@ class DisplayTests(unittest.TestCase):
         self.assert_response(fixture, request[:-1], b'\x04\x82' + request[2:-1])
         self.assert_response(fixture, request, b'\x08\x82' + request[2:], corrupt=True)
         self.assertEqual(fixture.rtc_operations, [])
+
+    def test_local_clock_masks_flags_retries_disagreement_and_zeroes_invalid_fields(self):
+        valid = bytes.fromhex('D9 C7 E3 C1 82 92 26')
+        mismatch = bytes.fromhex('00 48 23 01 02 12 26')
+        retry = bytes.fromhex('01 48 23 01 02 12 26')
+        invalid = bytes.fromhex('59 47 29 01 02 12 26')
+        cases = (
+            ((valid, valid), 1, bytes((59, 47, 23, 1, 2, 12, 26))),
+            ((valid, mismatch, retry, mismatch), 1, bytes((1, 48, 23, 1, 2, 12, 26))),
+            ((invalid, invalid), 1, bytes(7)),
+            ((None,), 0, b'\xAA' * 7),
+        )
+        for replies, result, clock in cases:
+            with self.subTest(replies=replies):
+                emulator = cpu()
+                emulator.mem_write(SOURCE, b'\xAA' * 7)
+                pending = iter(replies)
+                calls = []
+
+                def read(uc, _address, _size, _data):
+                    device, register, dest, count = (
+                        uc.reg_read(reg) for reg in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)
+                    )
+                    calls.append((device, register, count))
+                    reply = next(pending)
+                    if reply is not None:
+                        uc.mem_write(dest, reply)
+                    _DisplayFixture.complete(uc, int(reply is not None))
+
+                emulator.hook_add(UC_HOOK_CODE, read, begin=0x3B934, end=0x3B934)
+                run(emulator, 0x32004, SOURCE)
+                self.assertEqual(calls, [(0x51, 2, 7)] * len(replies))
+                self.assertEqual(emulator.reg_read(UC_ARM_REG_R0), result)
+                self.assertEqual(bytes(emulator.mem_read(SOURCE, 7)), clock)
 
     def test_device_notification_is_suppressed_without_subscription_and_fragmented(self):
         fixture = _DisplayFixture()
