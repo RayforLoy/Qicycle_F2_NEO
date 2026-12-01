@@ -1,0 +1,214 @@
+"""Exercise actual Thumb changes against the original UART and bootloader."""
+
+from collections import Counter
+from struct import pack
+from unittest import TestCase
+
+from unicorn import UC_HOOK_CODE
+from unicorn.arm_const import UC_ARM_REG_C1_C0_2
+
+from inspect_boot_image import PAGE_SIZE, SETTINGS_PAGES, inspect_image
+from simulation.machine import SOURCE, cpu, read_flash, run
+from simulation.recovery_image import STAGING_BASE, build_candidate
+from simulation.test_boot import SETTINGS_RAM, advertising_trace, result, select_settings
+from simulation.test_vehicle import (
+    BMS, BMS_CACHE, BOOT_PROBES, BRAKE_TEST_FLAGS, MOTOR, MOTOR_CACHE, POLL, STARTUP_FLAG,
+    UART_TIMEOUT_MS, UART_WAITING, Instrument, assist_request, light_request, uart_reply,
+)
+
+
+DASHBOARD_TICKS = 0x2000323C
+PREVIOUS_FAULT = 0x20003246
+POLL_SLOT = 0x2000324C
+LOCAL_GEAR = 0x20003435
+MOTOR_MARKER = 0x2000496E
+DIAGNOSTIC_MODE = 0x20003208
+DIAGNOSTIC_IO = (0x333D8, 0x2CF3C, 0x2AAB4, 0x3ACE8, 0x3ADD8)
+ZERO = assist_request(0)
+
+
+def dashboard_fixture(flash, *, ticks=300):
+    device = Instrument(flash=flash)
+    uc = device.uc
+    uc.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)
+    uc.mem_write(STARTUP_FLAG, b"\x01")
+    uc.mem_write(0x20003270, b"\x01")  # LCD already initialized.
+    uc.mem_write(0x20003268, pack("<I", 20))  # Initial reply grace period elapsed.
+    uc.mem_write(0x20003260, pack("<I", 1))  # No FDS housekeeping in this fixture.
+    uc.mem_write(DASHBOARD_TICKS, pack("<I", ticks))
+    uc.mem_write(UART_TIMEOUT_MS, pack("<I", 180))
+    uc.mem_write(LOCAL_GEAR, b"\x00")
+    uc.hook_add(UC_HOOK_CODE, device.peripheral_boundary, begin=0x3B934, end=0x3B934)
+    return device
+
+
+def consume_startup_probes(test, device):
+    for target, command, _ in BOOT_PROBES:
+        for _ in range(3):
+            run(device.uc, POLL)
+            test.assertEqual(device.take_request(), bytes((target, command)))
+            run(device.uc, 0x2CEFC, 0)
+
+
+def dashboard(device):
+    calls = run(
+        device.uc, 0x2B88C, 0, 0,
+        skip=(0x3851E, 0x3852A, 0x3853A, 0x3B1A8, 0x2B52C, 0x32E0C, 0x330A8, 0x29ABC),
+        instruction_limit=5_000_000,
+    )
+    return [code for address, code, _ in calls if address == 0x32E0C]
+
+
+class RecoveryImageTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.stock = read_flash()
+        cls.candidate = build_candidate(cls.stock)
+
+    def test_extended_candidate_has_valid_bootloader_crc_and_same_staging_address(self):
+        report = inspect_image(self.candidate)
+        self.assertTrue(report["settings_pages_identical"])
+        self.assertTrue(report["application"]["valid_bank_0_crc"])
+        self.assertEqual(report["application"]["next_bank_base"], STAGING_BASE)
+        self.assertEqual(select_settings(self.candidate), ([SETTINGS_PAGES[0]], 1))
+        emulator = cpu(self.candidate)
+        primary = SETTINGS_PAGES[0]
+        emulator.mem_write(SETTINGS_RAM, self.candidate[primary:primary + 0x1B8])
+        self.assertEqual(result(emulator, 0xF4938), STAGING_BASE)
+        pages = [offset for offset in range(0, len(self.stock), PAGE_SIZE)
+                 if self.stock[offset:offset + PAGE_SIZE] != self.candidate[offset:offset + PAGE_SIZE]]
+        self.assertEqual(pages, [0x28000, 0x2A000, 0x2B000, 0x46000, 0xFE000, 0xFF000])
+
+    def test_combined_image_retains_advertising_retry(self):
+        self.assertEqual(
+            advertising_trace(self.candidate, (0, 8, 0), (0, 0)),
+            [(15, "configure", 0), (15, "start", 0), (30, "configure", 8),
+             (45, "configure", 0), (45, "start", 0)],
+        )
+
+    def test_first_missing_device_fault_enqueues_zero_and_polling_continues_without_replies(self):
+        device = dashboard_fixture(self.candidate)
+        consume_startup_probes(self, device)
+
+        self.assertEqual(dashboard(device), [])
+        self.assertEqual(device.take_request(), b"\x02\x24")
+        run(device.uc, 0x2CEFC, 0)
+
+        self.assertEqual(dashboard(device), [0x3000])
+        self.assertEqual(device.take_request(), b"\x02\x24")
+        run(device.uc, 0x2CEFC, 0)
+        self.assertEqual(device.take_request(), ZERO)
+
+        subsequent = Counter()
+        for _ in range(40):
+            self.assertEqual(dashboard(device), [0x3000])
+            if device.uc.mem_read(UART_WAITING, 1) == b"\x01":
+                run(device.uc, 0x2CEFC, 0)
+            while device.serial_output:
+                subsequent[device.take_request()] += 1
+        self.assertGreater(subsequent[b"\x02\x24"], 5)
+        self.assertGreater(subsequent[b"\x04\x24"], 2)
+        self.assertEqual(subsequent[b"\x02\x23"], 1)
+        self.assertGreater(subsequent[ZERO], 10)
+        self.assertEqual(set(subsequent), {b"\x02\x24", b"\x04\x24", b"\x02\x23", ZERO})
+        self.assertEqual(device.uc.mem_read(LOCAL_GEAR, 1), b"\x00")
+
+    def test_nonzero_local_or_queued_gear_forces_zero_on_an_odd_tick(self):
+        for queued in (False, True):
+            with self.subTest(queued=queued):
+                device = dashboard_fixture(self.candidate, ticks=301)
+                consume_startup_probes(self, device)
+                device.uc.mem_write(PREVIOUS_FAULT, pack("<H", 0x3000))
+                device.query(MOTOR)
+                self.assertEqual(device.take_request(), b"\x02\x24")
+                if queued:
+                    payload = assist_request(2)
+                    device.uc.mem_write(SOURCE, payload)
+                    run(device.uc, 0x2CA0C, SOURCE, len(payload))
+                else:
+                    device.uc.mem_write(LOCAL_GEAR, b"\x02")
+                self.assertEqual(dashboard(device), [0x3000])
+                run(device.uc, 0x2CEFC, 0)
+                self.assertEqual(device.take_request(), ZERO)
+                self.assertEqual(device.uc.mem_read(LOCAL_GEAR, 1), b"\x00")
+
+    def test_late_controller_identity_and_bms_reply_clear_missing_device_fault(self):
+        device = dashboard_fixture(self.candidate, ticks=301)
+        consume_startup_probes(self, device)
+        for _ in range(3):
+            run(device.uc, POLL)
+            self.assertEqual(device.take_request(), b"\x02\x24")
+            run(device.uc, 0x2CEFC, 0)
+        device.uc.mem_write(PREVIOUS_FAULT, pack("<H", 0x3000))
+        device.uc.mem_write(POLL_SLOT, pack("<I", 15))
+        self.assertEqual(dashboard(device), [0x3000])
+        self.assertEqual(device.take_request(), b"\x02\x23")
+        device.receive(uart_reply(MOTOR, 0x23, b"A" * 15))
+        self.assertEqual(device.uc.mem_read(MOTOR_MARKER, 1), b"A")
+        self.assertEqual(dashboard(device), [0x2000])
+        self.assertEqual(device.take_request(), b"\x04\x24")
+        battery = bytearray(18)
+        battery[:2] = pack("<H", 370)
+        battery[5] = 63
+        device.receive(uart_reply(BMS, payload=bytes(battery)))
+        self.assertEqual(device.take_request(), ZERO)
+        device.receive(uart_reply(MOTOR, 0x21))
+        self.assertEqual(dashboard(device), [])
+        self.assertEqual(device.take_request(), b"\x02\x24")
+        self.assertEqual(device.uc.mem_read(LOCAL_GEAR, 1), b"\x00")
+
+    def apply_brake_reply(self, device, value, *, bad_crc=False):
+        payload = bytearray(31)
+        payload[0x0F], payload[0x16], payload[0x1A], payload[0x1B] = (1, 0x11, 0xA7, value)
+        device.query(MOTOR)
+        self.assertEqual(device.take_request(), b"\x02\x24")
+        device.receive(uart_reply(MOTOR, payload=payload), bad_crc=bad_crc)
+        return bytes(device.uc.mem_read(MOTOR_CACHE, 31))
+
+    def test_brake_diagnostic_uses_valid_raw_samples_and_exits_on_combined_image(self):
+        device = Instrument(flash=self.candidate)
+        device.uc.mem_write(STARTUP_FLAG, b"\x01")
+        run(device.uc, 0x2AAF4, skip=(0x333D8,))
+        for value, bad_crc, flags in ((1, False, b"\x01\x00"), (0, True, b"\x01\x00"),
+                                       (2, False, b"\x01\x00"), (0, False, b"\x01\x00"),
+                                       (1, False, b"\x01\x01")):
+            cache = self.apply_brake_reply(device, value, bad_crc=bad_crc)
+            self.assertEqual(tuple(cache[index] for index in (0x0F, 0x16, 0x1A, 0x1B)), (0, 1, 0xA7, 0))
+            run(device.uc, 0x2AB98, skip=DIAGNOSTIC_IO)
+            self.assertEqual(device.uc.mem_read(BRAKE_TEST_FLAGS, 2), flags)
+            device.ble_command(bytes.fromhex("00 24 00 A0"))
+            self.assertEqual(device.notifications.pop()[4 + 0x1B], 0)
+        for _ in range(22):
+            run(device.uc, 0x2AB98, skip=DIAGNOSTIC_IO)
+        self.assertEqual(device.uc.mem_read(DIAGNOSTIC_MODE, 1), b"\x00")
+        self.assertEqual(device.uc.mem_read(BRAKE_TEST_FLAGS, 2), b"\x00\x00")
+
+    def test_combined_image_preserves_all_motor_cache_bytes_outside_diagnostic(self):
+        for started in (0, 1):
+            stock = Instrument()
+            patched = Instrument(flash=self.candidate)
+            for device in (stock, patched):
+                device.uc.mem_write(STARTUP_FLAG, bytes((started,)))
+            for value in (0, 1, 2, 0xFF):
+                with self.subTest(started=started, value=value):
+                    self.assertEqual(self.apply_brake_reply(patched, value), self.apply_brake_reply(stock, value))
+                    self.assertEqual(patched.uc.mem_read(DIAGNOSTIC_MODE, 1), b"\x00")
+
+    def test_combined_image_preserves_light_control_and_battery_assist_limits(self):
+        for label, flash in (("stock", self.stock), ("candidate", self.candidate)):
+            for flags, soc, expected_gear in ((0, 63, 2), (0x0400, 63, 0), (0, 5, 0)):
+                with self.subTest(image=label, flags=flags, soc=soc):
+                    device = Instrument(flash=flash)
+                    device.uc.mem_write(0x2000321A, b"\x01")  # A valid BMS reply precedes the operation.
+                    device.uc.mem_write(BMS_CACHE + 5, bytes((soc,)))
+                    device.uc.mem_write(BMS_CACHE + 9, pack("<H", flags))
+                    device.ble_command(bytes.fromhex("00 26 01 01"))
+                    self.assertEqual(device.take_request(), assist_request(expected_gear))
+                    device.receive(uart_reply(MOTOR, 0x21))
+                    device.ble_command(bytes.fromhex("00 26 04 01"))
+                    for target in (MOTOR, BMS):
+                        expected = light_request(target, 1)
+                        if target == MOTOR and expected_gear == 0:
+                            expected = expected[:3] + b"\x00" + expected[4:]
+                        self.assertEqual(device.take_request(), expected)
+                        device.receive(uart_reply(target, 0x21))

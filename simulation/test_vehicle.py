@@ -62,8 +62,8 @@ def light_request(target, state):
 
 
 class Instrument:
-    def __init__(self, *, p016_high=True):
-        self.uc = cpu()
+    def __init__(self, *, p016_high=True, flash=None):
+        self.uc = cpu(flash)
         initialize_ram(self.uc)
         self.uc.mem_map(0x40024000, 0x1000)
         self.uc.mem_map(0x50000000, 0x1000)
