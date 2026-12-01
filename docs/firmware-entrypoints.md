@@ -25,6 +25,12 @@ SoftDevice 识别依据见 [Nordic Bootloader Information](https://docs.nordicse
 
 SVC 编号见 [Nordic S140 6.1.0 GAP API](https://docs.nordicsemi.com/r/bundle/s140_v6.1.0_api/page/group_b_l_e_g_a_p_e_n_u_m_e_r_a_t_i_o_n_s.html)。
 
+### 独立供电时的连接窗口
+
+仪表与控制器分离时，一次软重启后，在业务通知订阅成功前观察到约六秒一次的复位，GATT 在订阅过程中曾断开。下次扫描匹配到 `F2` 后，先启用 `0004` 通知再读取 SWD，成功完成启动。LCD 和串口随后持续运行，BLE 断开后仍可再次连接。
+
+`0x2B88C` 在未设置启动标志时每隔 15 次回调调用 `0x279B0`，约三秒一次。`0x288A8` 每次都以非空广播参数调用 `sd_ble_gap_adv_set_configure`。按 Nordic API，这在同一个广播集仍启用时会返回 `NRF_ERROR_INVALID_STATE`。指令仿真用该返回值验证了第 30 次回调会通过 `0x27B40` 和 `0x27AE4` 写入 `AIRCR` 发出系统复位。第 16 次回调前设置启动标志的对照中，第二次广播配置和复位都没有发生。该机制与台架现象吻合，样机当时的 SVC 返回值尚未直接捕获。[Nordic S140 GAP 函数说明](https://docs.nordicsemi.com/r/bundle/s140_v6.0.0_api/page/group_b_l_e_g_a_p_f_u_n_c_t_i_o_n_s.html)
+
 ### 实测 GATT
 
 Windows WinRT 枚举出标准 GAP `1800`、GATT `1801`、设备信息 `180A`、Nordic DFU `FE59` 和应用服务 `aa210001-2a75-43c8-9d6f-d757468c80e9`。应用 UUID 基址位于 Flash `0x3CAE0`，在 `0x29358` 有引用。全量特征枚举两次未完成，单独查询应用服务后成功取得以下结果。此次连接只做了服务和特征发现。
