@@ -136,6 +136,15 @@ def decode_ble_records(body, record):
             "motor_controller": list(payload[6:9]),
             "bms": list(payload[10:13]),
         }
+    elif header == b"\x01\x8d" and len(payload) == 8 and payload[:2] == b"\x00\x01":
+        _, version, seen, timeout, ready, gear, lamp, update = payload
+        record["debug"] = {"version": version, "telemetry_seen": seen, "uart_timeout_flags": timeout,
+                           "assist_ready": bool(ready), "selected_gear": gear, "lamp_requested": bool(lamp),
+                           "body_update_state": update}
+    elif header == b"\x01\x8d" and len(payload) == 8 and payload[0] == 2:
+        year, month, weekday, day, hour, minute, second = payload[1:]
+        record["clock"] = {"year": 2000 + year, "month": month, "day": day, "weekday_raw": weekday,
+                           "hour": hour, "minute": minute, "second": second}
     elif header in (b"\x00\x84", b"\x00\x8b") and len(payload) >= 2:
         ride_batch = header[1] == 0x84
         size, decode = (13, decode_ride_record) if ride_batch else (14, decode_fault_record)

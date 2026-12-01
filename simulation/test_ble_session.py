@@ -5,11 +5,12 @@ from struct import pack, unpack
 from unittest import TestCase
 
 from unicorn import UC_HOOK_CODE
-from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1
+from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
 
 from decode_capture import decode_frames
 from simulation.machine import SOURCE, cpu, initialize_ram, read_flash, run
 from simulation.recovery_image import build_candidate
+from simulation.test_vehicle import BMS, MOTOR, Instrument, light_request, uart_reply
 
 
 SERVICE = 0x200057B0
@@ -164,3 +165,55 @@ class BleSessionTests(TestCase):
                              [(UPDATE_VALUE, 1, b"\x04\xD1\x00"), (UPDATE_VALUE, 1, b"\x08\xD1\x00\xF4")])
             self.assertFalse(uart_bytes)
             self.assertEqual(gatt.byte(0x2000328C), 0)
+
+    def test_recovery_debug_reuses_the_business_characteristic_and_frame_crc(self):
+        gatt = SessionGatt(self.recovery)
+        request = wire(b"\x00\x8D\x00")
+        gatt.gatt_write(BUSINESS_VALUE, request)
+        self.assertFalse(gatt.replies)
+        gatt.gatt_write(BUSINESS_CCCD, b"\x01\x00")
+        gatt.gatt_write(BUSINESS_VALUE, request[:4])
+        self.assertFalse(gatt.replies)
+        gatt.gatt_write(BUSINESS_VALUE, request[4:])
+        gatt.gatt_write(BUSINESS_VALUE, wire(b"\x00\x8D\x01\x01", corrupt=True))
+        gatt.gatt_write(BUSINESS_VALUE, wire(b"\x00\x8D"))
+        gatt.gatt_write(BUSINESS_VALUE, wire(b"\x00\x8D\x01\x02"))
+        gatt.gatt_write(BUSINESS_VALUE, wire(b"\x00\x8D\xFF"))
+        gatt.gatt_write(BUSINESS_VALUE, wire(b"\x00\x8E\xAA\x55"))
+        self.assertEqual(gatt.replies, [(BUSINESS_VALUE, 1, bytes.fromhex(body)) for body in (
+            "01 8D 00 01 00 00 00 00 00 00", "08 8D 01 01", "04 8D", "04 8D 01", "02 8D FF", "02 8E AA 55",
+        )])
+
+    def test_recovery_debug_lamp_write_and_status_use_normal_vehicle_requests(self):
+        device = Instrument(flash=self.recovery)
+        device.uc.mem_write(0x2000328C, b"\x01")
+        device.ble_command(b"\x00\x8D\x01\x01")
+        self.assertEqual(device.notifications.pop(), b"\x05\x8D\x01")
+        self.assertFalse(device.serial_output)
+        device.uc.mem_write(0x2000328C, b"\x00")
+
+        for level in (1, 0):
+            device.ble_command(b"\x00\x8D\x01" + bytes((level,)))
+            self.assertEqual(device.notifications.pop(), b"\x01\x8D\x01" + bytes((level,)))
+            for target in (MOTOR, BMS):
+                self.assertEqual(device.take_request(), light_request(target, level))
+                device.receive(uart_reply(target, 0x21))
+            device.ble_command(b"\x00\x8D\x00")
+            self.assertEqual(device.notifications.pop(), bytes((1, 0x8D, 0, 1, 0, 0, 0, 1, level, 0)))
+
+    def test_recovery_debug_reads_the_rtc_in_the_stock_write_field_order(self):
+        device = Instrument(flash=self.recovery)
+        replies = iter((None, bytes(7), bytes(7), bytes.fromhex("59 47 23 01 02 12 26"),
+                        bytes.fromhex("59 47 23 01 02 12 26")))
+
+        def read_clock(uc, _address, _size, _data):
+            reply = next(replies)
+            if reply is not None:
+                uc.mem_write(uc.reg_read(UC_ARM_REG_R2), reply)
+            uc.reg_write(UC_ARM_REG_R0, int(reply is not None))
+            uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+
+        device.uc.hook_add(UC_HOOK_CODE, read_clock, begin=0x3B934, end=0x3B934)
+        for expected in ("05 8D 02", "05 8D 02", "01 8D 02 1A 0C 02 01 17 2F 3B"):
+            device.ble_command(b"\x00\x8D\x02")
+            self.assertEqual(device.notifications.pop(), bytes.fromhex(expected))

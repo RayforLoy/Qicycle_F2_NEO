@@ -17,7 +17,7 @@
 
 `22` 和 `23` 查询只有目标和命令两个字节。应答使用普通 `60 <目标> <命令> 01` 头部，之后分别携带五字节部件信息和十五字节标识。控制器的缓存地址为 `0x200031E6`、`0x2000496E`，BMS 的缓存地址为 `0x200031FD`、`0x200049A0`。`22` 的前三字节见 [BLE 部件信息](ble-queries.md#查询与回复)。第四字节参与 OTA 路径选择及升级提示，第五字节保留为原值，含义待查。
 
-`decode_capture.py` 在 CRC、头部及长度均匹配时为这些帧输出 `uart_component`，保留部件标识及 `22` 各原始字段。实验模式的 `02/21` 还会在 `uart_control.assist_level_requested` 中标记 `4`。联车采集可用这两个字段分别确认控制器版本和仪表发出的档位。[原指令仿真](../simulation/test_vehicle.py) · [4 档实验](vehicle-control.md#4-档实验与速度提示)
+`decode_capture.py` 在 CRC、头部及长度均匹配时为这些帧输出 `uart_component`，保留部件标识及 `22` 各原始字段。`uart_control.assist_level_requested` 记录仪表发出的档位。联车时可用这些字段确认控制器版本和仪表请求，无需打开仪表也可用 BLE 查询部件缓存及链路状态。[原指令仿真](../simulation/test_vehicle.py) · [BLE 调试接口](ble-queries.md#恢复版调试接口)
 
 ### 台架上的遥测轮询
 
@@ -84,6 +84,8 @@ python .\capture_vehicle_link.py --probe '<CMSIS-DAP-ID>' --flash .\backups\f2-o
 后两条分支引用同一接收状态 `0x20005AB4`。设备信息与缓存遥测查询已在实机上验证，其他业务和会话流程见后续记录。[BLE 查询与通知分片](ble-queries.md)
 
 ### 车身更新通道
+
+仪表自身更新通过独立的 Nordic `FE59`。`0003` 与仪表应用 OTA 各有自己的目标和校验流程。[仪表 BLE OTA](firmware-entrypoints.md#仪表-ble-ota)
 
 `0003` 的 `D1` 是只读能力查询。`0x39FE6` 检查请求有两字节载荷，并在 `01 D1` 后固定返回大端 `00 78`，即 120。台架用请求值 20 和 244 都读到该结果，升级状态、接收偏移及 FDS 一致。原指令仿真也确认无车身 UART 发送。本次只验证能力查询，120 的分块含义仍需与后续传输对照。实测记录在本机 `scratch/f2-ota-capability-20261201-183824/`。[GATT 仿真](../simulation/test_ble_session.py)
 

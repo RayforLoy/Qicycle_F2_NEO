@@ -3,7 +3,6 @@
 import argparse
 import asyncio
 import json
-from binascii import crc_hqx
 from bisect import bisect_left
 from datetime import datetime, timezone
 from math import isfinite
@@ -11,49 +10,22 @@ from pathlib import Path
 from threading import Event
 from time import monotonic_ns
 
-from bleak import BleakClient, BleakScanner
+from bleak import BleakClient
 from bleak.exc import BleakError
 from pyocd.core import exceptions
 
+from ble_debug import QUERIES, SERVICE, TELEMETRY, encode_query, find_instrument, instrument_identity
 from capture_swd_uart import sample
 from decode_capture import END, decode_frames
 from dump_nrf52840 import open_memory
-from extract_history import fds_records
 
 
-SERVICE = "aa210001-2a75-43c8-9d6f-d757468c80e9"
-TELEMETRY = "aa210004-2a75-43c8-9d6f-d757468c80e9"
-QUERIES = (b"\x00\x24\x00\xa0", b"\x00\x24\x00\xb0")
 STREAMS = {
     "uart_rx": ("uart", "uart/rx.bin"),
     "uart_tx": ("uart", "uart/tx.bin"),
     "ble_rx": ("ble", "ble-rx.bin"),
     "ble_tx": ("ble", "ble-tx.bin"),
 }
-
-
-def instrument_identity(flash):
-    records = [(record_id, value[:6]) for file_id, key, record_id, value in fds_records(flash)
-               if file_id == 0xF001 and key == 1 and len(value) == 244]
-    if not records:
-        raise ValueError("no active F2 identity record found in this backup")
-    return max(records)[1][::-1]
-
-
-def encode_query(body):
-    packet = body + crc_hqx(body, 0xFFFF).to_bytes(2, "big")
-    return packet.replace(b"\xdb", b"\xdb\xdd").replace(b"\xc0", b"\xdb\xdc") + b"\xc0"
-
-
-async def find_instrument(identity):
-    def matches(_device, advertisement):
-        vendor = advertisement.manufacturer_data.get(0x0352, b"")
-        return advertisement.local_name == "F2" and len(vendor) == 10 and vendor[:6] == identity
-
-    instrument = await BleakScanner.find_device_by_filter(matches, timeout=15)
-    if instrument is None:
-        raise RuntimeError("no F2 BLE advertisement matched the backup")
-    return instrument
 
 
 def timed_frames(raw, link, chunks):

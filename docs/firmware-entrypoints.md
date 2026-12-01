@@ -28,6 +28,18 @@ SoftDevice 识别依据见 [Nordic Bootloader Information](https://docs.nordicse
 python .\inspect_boot_image.py .\backups\f2-original-20261201-152225\flash.read1.bin
 ```
 
+## 仪表 BLE OTA
+
+原厂应用的 `FE59` 提供无绑定 Buttonless DFU 特征 `8EC90003-F315-4F60-9FB8-838830DAEA50`。独立台架启用指示后写入进入请求，收到 `20 01 01`，随后能连接 `DfuTarg`。引导服务的 `8EC90001` 接收控制请求并发通知，`8EC90002` 接收数据。实机 `SELECT` 返回的命令对象和数据对象容量分别为 256 和 4096 字节，初始偏移均为零。此版本的数据对象回复末字为 `0x00047000`，与备用区地址一致。[Nordic Buttonless DFU](https://docs.nordicsemi.com/r/bundle/nrf5_sdk_v17.1.1/page/service_dfu.html)
+
+台架向命令对象传入 59 字节应用元数据，并读取对象 CRC 确认完整到达。执行校验返回 `60 04 0B 08`，对应缺少签名。该测试只传初始化对象，应用、引导设置和 FDS 复读一致。原始记录在本机 `scratch/f2-native-dfu-20261201-193001/`。[Nordic DFU 错误码](https://docs.nordicsemi.com/r/bundle/nrf5_sdk_v15.0.0/page/group_nrf_dfu_rescodes.html)
+
+该 Bootloader 从 `0xF7A88` 导入 P‑256 信任公钥，应用 DFU 的硬件版本检查在 `0xF52F8`，值为 52。原 Thumb 仿真以主机 SHA‑256 和 P‑256 运算模拟 CryptoCell。临时所有者密钥签名的应用元数据在原厂公钥下被拒绝，换成该所有者的公钥后被接受，备用区起点为 `0x47000`，数据长度与候选一致。破坏签名后再次被拒绝。实机仍使用原厂公钥。实际安装自建应用需要原厂授权签名，或一次有线部署所有者公钥并验证无线安装与回退。[Nordic 签名验证](https://docs.nordicsemi.com/r/bundle/nrf5_sdk_v15.0.0/page/lib_bootloader_dfu_validation.html)
+
+`prepare_f2_release.py` 导出仅含应用区的 `application.hex`，供后续使用固件版本、硬件版本 52 和 S140 FWID `0x00AE` 生成签名包。当前候选已通过本地应用 CRC 校验。后续 OTA 需使用与仪表上信任公钥对应的私钥。[Nordic OTA 打包工具](https://docs.nordicsemi.com/r/bundle/nrfutil/page/nrfutil-nrf5sdk-tools/nrfutil-nrf5sdk-tools-pkg.html/basic-usage)
+
+[`prepare_owner_dfu.py`](../prepare_owner_dfu.py) 接收 P‑256 公钥并导出 `0xF7000` 的候选页、原厂回退页及校验清单。离线读回验证改动只落在 64 字节公钥范围。工具只生成文件。
+
 ## BLE 广播
 
 - `0x2791C` 是主程序启动期间调用的 BLE 初始化函数。`0x31BA4` 以 SVC `0x7C` 设置两个字节的 GAP 名字，`0x31BF4` 处为 `F2`。

@@ -3,7 +3,7 @@
 
 LINK_PATCHES = (
     (0x29EBE, "00 F0 63 FA", "1C F0 73 FD"),  # BL 0x469A8, suppress stale combined notifications.
-    (0x2A46E, "20 46 10 F0 40 FC", "1C F0 63 FA 00 BF"),  # BL 0x46938, honor link and gear 4 guards.
+    (0x2A46E, "20 46 10 F0 40 FC", "1C F0 63 FA 00 BF"),  # BL 0x46938, honor link availability.
     (0x2AF5A, "D1 48 00 68", "1B F0 AD BC"),  # B.W 0x468B8, add outage to the original fault word.
     (0x2C8E4, "29 49 91 F8 90 10", "19 F0 B8 BF 00 BF"),  # B.W 0x46858, qualify telemetry timeouts.
     (0x2CA2C, "57 48 90 F8 98 00", "19 F0 60 BF 00 BF"),  # B.W 0x468F0, guard queued and immediate gear.
@@ -27,12 +27,10 @@ LINK_TAIL = (
               "E4 F7 47 BB 08 B1 E4 F7 58 BB E4 F7 70 BB 3C 32 00 20"),
     # Zero only nonzero gears on controller 21, including requests that were
     # already queued. The lamp and shutdown bytes continue through unchanged.
-    (0x468F0, "0A 2D 11 D1 20 78 02 28 0E D1 60 78 21 28 0B D1 E0 78 01 38 03 28 07 D8 08 B5 FF F7 95 FF "
+    (0x468F0, "0A 2D 11 D1 20 78 02 28 0E D1 60 78 21 28 0B D1 E0 78 01 38 02 28 07 D8 08 B5 FF F7 95 FF "
               "08 B1 00 20 E0 70 BD E8 08 40 02 48 90 F8 98 00 E6 F7 88 B8 00 BF F0 4A 00 20"),
-    # Keep the displayed selection at zero during an outage and retain the
-    # gear 4 guard for low battery, charging, or a component fault.
-    (0x46938, "20 B5 FF F7 7D FF 20 B9 04 2C 03 D1 04 49 08 78 00 B9 00 24 20 46 BD E8 20 40 F4 F7 CF B9 "
-              "00 BF 35 34 00 20"),
+    # Keep the displayed selection at zero during an outage.
+    (0x46938, "20 B5 FF F7 7D FF 00 B1 00 24 20 46 BD E8 20 40 F4 F7 D4 B9"),
     # Reply with the stock 04/24 error for an unavailable target only.
     (0x46978, "FF F7 5E FF 0F 99 A0 29 04 D0 10 F0 01 0F 06 D1 F2 F7 DA BF 10 F0 02 0F 01 D1 "
               "F2 F7 CA BF F2 F7 B9 BF"),

@@ -4,8 +4,9 @@ from binascii import crc32
 from struct import pack_into
 
 from inspect_boot_image import APP_BASE, SETTINGS_CRC_END, SETTINGS_PAGES, inspect_image
-from simulation.gear4 import GEAR4_PATCHES, GEAR4_TAIL
 from simulation.link_freshness import LINK_PATCHES, LINK_TAIL
+from simulation.operating_cues import CUE_PATCHES, CUE_TAIL
+from simulation.recovery_debug import DEBUG_PATCHES, DEBUG_TAIL
 
 
 STOCK_SIZE = 0x20644
@@ -26,9 +27,9 @@ PATCHES = (
 
 # Send zero immediately on a changed missing-device flag, nonzero local gear,
 # or a queued nonzero gear. Otherwise omit only redundant odd ticks.
-ZERO_GEAR_CODE = (
+ZERO_GEAR_CODE = (0x46644,
     "0C 4A 12 78 92 B9 0C 4A 12 88 09 9B 5A 40 12 F4 40 5F 0B D1 "
-    "09 4A 92 F8 84 30 1B B1 D2 78 01 3A {queued_gear_limit:02X} 2A 03 D9 06 4A 12 78 D2 07 "
+    "09 4A 92 F8 84 30 1B B1 D2 78 01 3A 02 2A 03 D9 06 4A 12 78 D2 07 "
     "01 D4 E6 F7 64 BC 70 47 00 BF 35 34 00 20 46 32 00 20 8C 4B 00 20 3C 32 00 20"
 )
 
@@ -53,17 +54,7 @@ TAIL_CODE = (
 )
 
 
-GEAR4_WARNING_PATCH = (0x2B7BC, "FE F7 7E F9", "1A F0 90 FF")  # BL 0x466E0.
-GEAR4_WARNING_CODE = (
-    0x466E0,
-    # Keep the normal buzzer call in every other gear. In gear 4, cancel an
-    # existing speed warning by matching its original 32767-repeat setting.
-    "07 4B 1B 78 04 2B 01 D0 E3 F7 E8 B9 05 4B 1B 68 93 42 04 D1 00 20 "
-    "01 46 02 46 E3 F7 DF B9 70 47 35 34 00 20 40 33 00 20",
-)
-
-
-def build_candidate(flash, *, experimental_gear4=False):
+def build_candidate(flash):
     report = inspect_image(flash)
     app = report["application"]
     if (
@@ -74,9 +65,7 @@ def build_candidate(flash, *, experimental_gear4=False):
         raise ValueError("expected the verified stock F2 application and idle staging bank")
 
     candidate = bytearray(flash)
-    patches = (*PATCHES, *LINK_PATCHES)
-    if experimental_gear4:
-        patches = (*patches, GEAR4_WARNING_PATCH, *GEAR4_PATCHES)
+    patches = (*PATCHES, *LINK_PATCHES, *CUE_PATCHES, *DEBUG_PATCHES)
     for address, previous_hex, code_hex in sorted(patches):
         previous = bytes.fromhex(previous_hex)
         code = bytes.fromhex(code_hex)
@@ -84,12 +73,7 @@ def build_candidate(flash, *, experimental_gear4=False):
             raise ValueError(f"unexpected stock instructions at 0x{address:05X}")
         candidate[address:address + len(code)] = code
 
-    # The Thumb comparison runs after subtracting one from the queued gear byte.
-    queued_gear_limit = 3 if experimental_gear4 else 2
-    zero_gear_code = (0x46644, ZERO_GEAR_CODE.format(queued_gear_limit=queued_gear_limit))
-    tail_code = (zero_gear_code, *TAIL_CODE, *LINK_TAIL)
-    if experimental_gear4:
-        tail_code = (*tail_code, GEAR4_WARNING_CODE, *GEAR4_TAIL)
+    tail_code = (ZERO_GEAR_CODE, *TAIL_CODE, *LINK_TAIL, *CUE_TAIL, *DEBUG_TAIL)
     end = APP_BASE + STOCK_SIZE
     for address, code_hex in sorted(tail_code):
         code = bytes.fromhex(code_hex)
