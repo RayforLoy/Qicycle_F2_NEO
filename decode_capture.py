@@ -5,6 +5,8 @@ import binascii
 import json
 from pathlib import Path
 
+from extract_history import decode_fault_record, decode_ride_record
+
 
 END = 0xC0
 ESC = 0xDB
@@ -70,6 +72,38 @@ def vehicle_telemetry(body, link):
     return None
 
 
+def decode_ble_records(body, record):
+    header = body[:2]
+    payload = body[2:]
+    if header == b"\x01\x22" and len(payload) == 63:
+        fields = []
+        for start in range(0, len(payload), 21):
+            part = payload[start:start + 21]
+            fields.append({
+                "selector": int.from_bytes(part[:2], "big"),
+                "type_raw": part[2],
+                "identifier_hex": part[3:18].hex(),
+                "detail_hex": part[18:].hex(),
+            })
+        record["device_records"] = fields
+    elif header == b"\x01\x89" and len(payload) == 13 and (payload[0], payload[5], payload[9]) == (3, 2, 1):
+        record["component_values"] = {
+            "display": list(payload[1:5]),
+            "motor_controller": list(payload[6:9]),
+            "bms": list(payload[10:13]),
+        }
+    elif header in (b"\x00\x84", b"\x00\x8b") and len(payload) >= 2:
+        ride_batch = header[1] == 0x84
+        size, decode = (13, decode_ride_record) if ride_batch else (14, decode_fault_record)
+        count = int.from_bytes(payload[:2], "big")
+        if count <= 8 and len(payload) == 2 + count * size:
+            record["history"] = {
+                "type": "rides" if ride_batch else "faults",
+                "records": [decode(payload[start:start + size], ble=True)
+                            for start in range(2, len(payload), size)],
+            }
+
+
 def decode_frames(capture, link):
     offset = 0
     *frames, tail = capture.split(bytes((END,)))
@@ -89,8 +123,12 @@ def decode_frames(capture, link):
             record.update(body=body.hex(" "), crc=f"{actual:04x}", crc_ok=actual == expected)
             if actual != expected:
                 record["expected_crc"] = f"{expected:04x}"
-            elif (telemetry := vehicle_telemetry(body, link)) is not None:
-                record["telemetry"] = telemetry
+            else:
+                telemetry = vehicle_telemetry(body, link)
+                if telemetry is not None:
+                    record["telemetry"] = telemetry
+                if link == "ble":
+                    decode_ble_records(body, record)
         except ValueError as error:
             record.update(raw=frame.hex(" "), error=str(error))
         yield record

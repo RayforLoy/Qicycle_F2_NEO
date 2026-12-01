@@ -30,3 +30,4 @@ Flash SHA-256 为 `90f7e9916b788ad098954f3500df7f37d995ae0588a61b5dc536827cef4a9
 - [控制器、BMS 遥测与单位设置](docs/vehicle-telemetry.md)
 - [实体按键、BLE 控制与关机流程](docs/vehicle-control.md)
 - [实机 BLE 设备信息与遥测查询](docs/ble-queries.md)
+- [骑行及故障历史、离线导出](docs/history.md)
