@@ -21,13 +21,13 @@
 | `0003` | `5` | `0x39E46` 解码后进入更新相关状态机，有车身通信调用 |
 | `0004` | `1` | `0x3974A` 解码后进入车辆业务分派，其中一条分支会调用处理实体 `+`、`−` 的函数 `0x2A39C` |
 
-后两条分支引用同一接收状态 `0x20005AB4`。握手条件、分支授权和业务载荷仍需逐项验证。以上地址来自应用镜像，实机 BLE 上只完成了服务及特征发现。
+后两条分支引用同一接收状态 `0x20005AB4`。设备信息与缓存遥测查询已在实机上验证，其他业务和会话流程见后续记录。[BLE 查询与通知分片](ble-queries.md)
 
 ## 线上编码
 
 - 两条链路都用 `0xC0` 结束帧。`0xC0` 和 `0xDB` 在帧内分别编码为 `DB DC` 和 `DB DD`。编码位置为 `0x3AF46`，流式解码位置为 `0x3AEB2`。[RFC 1055 字节转义](https://www.rfc-editor.org/rfc/rfc1055)
 - `0x2F2C8` 计算 CRC-16/IBM-3740，初值 `0xFFFF`，多项式 `0x1021`。CRC 覆盖转义前的头和载荷。UART 低字节在前，见 `0x2CAE2` 与 `0x2CBDE`。BLE 高字节在前，见 `0x39482` 与 `0x396C2`。
-- [`decode_capture.py`](../decode_capture.py) 离线读取原始字节，输出每帧的偏移、解码后的头与载荷以及 CRC 校验结果。校验通过且长度正确的 UART `0x24` 遥测回包同时输出 `telemetry` 字段。UART 收发方向各保存一个文件。BLE 按特征和方向分别拼接原始特征值。
+- [`decode_capture.py`](../decode_capture.py) 离线读取原始字节，输出每帧的偏移、解码后的头与载荷以及 CRC 校验结果。校验通过且长度正确的 UART 和 BLE `0x24` 遥测回包同时输出 `telemetry` 字段。UART 收发方向各保存一个文件。BLE 按特征和方向分别拼接原始特征值。
 
 ```powershell
 python .\decode_capture.py --link uart .\scratch\bike-tx.bin
