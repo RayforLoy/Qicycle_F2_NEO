@@ -20,6 +20,7 @@ PATCHES = (
     (0x2B494, "05 49 08 81", "02 E0 00 BF"),  # Render the converted speed without changing the cache.
     (0x2BC96, "15 48 00 78", "1A F0 03 BD"),  # B.W 0x466A0, steady poll dispatch.
     (0x2BF02, "48 77 08 46", "1A F0 1D FC"),  # BL 0x46740, retain brake sample and clear visible cache.
+    (0x37F86, "29 88 20 8A", "0E F0 47 BC"),  # B.W 0x46818, recognize the session CCCD.
 )
 
 # Send zero immediately on a changed missing-device flag, nonzero local gear,
@@ -43,6 +44,11 @@ TAIL_CODE = (
      "0A 4A 13 78 33 B1 4B 7F 01 2B 00 D9 02 23 5B 00 01 33 13 70 48 77 08 46 "
      "70 47 04 49 08 7B 10 B1 08 78 40 08 70 47 02 48 00 78 70 47 "
      "08 32 00 20 9A 49 00 20"),
+    # A two-byte write to the 0002 CCCD updates its indication flag from bit 1.
+    # All other writes resume the stock handler with the original registers.
+    (0x46818,
+     "29 88 20 89 81 42 08 D1 68 89 02 28 05 D1 28 7B 80 07 C0 0F E0 77 "
+     "F1 F7 F6 BB 20 8A F1 F7 A9 BB"),
 )
 
 

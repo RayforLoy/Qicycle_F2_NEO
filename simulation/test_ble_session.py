@@ -1,0 +1,145 @@
+"""Exercise the original BLE session and business dispatch at the GATT boundary."""
+
+from binascii import crc_hqx
+from struct import pack, unpack
+from unittest import TestCase
+
+from unicorn import UC_HOOK_CODE
+from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1
+
+from decode_capture import decode_frames
+from simulation.machine import SOURCE, cpu, initialize_ram, read_flash, run
+from simulation.recovery_image import build_candidate
+
+
+SERVICE = 0x200057B0
+LINK_STATE = 0x200032E0
+SESSION_VALUE, SESSION_CCCD = 18, 19
+UPDATE_VALUE, UPDATE_CCCD = 21, 22
+BUSINESS_VALUE, BUSINESS_CCCD = 24, 25
+RANDOM_SAMPLE = b"\xC0\xDBF2-demo!"
+SESSION_DIGEST = 0x20005A6B
+
+
+def wire(body, *, corrupt=False):
+    crc = crc_hqx(body, 0xFFFF) ^ int(corrupt)
+    frame = body + pack(">H", crc)
+    return frame.replace(b"\xDB", b"\xDB\xDD").replace(b"\xC0", b"\xDB\xDC") + b"\xC0"
+
+
+class SessionGatt:
+    def __init__(self, flash):
+        self.uc = cpu(flash)
+        initialize_ram(self.uc)
+        run(self.uc, 0x393EC)  # Session receive state.
+        run(self.uc, 0x390F0)  # Business and update receive state.
+        self.uc.mem_write(0x200032D2, pack("<H", 20))
+        self.uc.mem_write(LINK_STATE, b"\x02")  # Connected, business CCCD not enabled.
+        for offset, value, cccd in ((4, SESSION_VALUE, SESSION_CCCD), (12, UPDATE_VALUE, UPDATE_CCCD),
+                                    (20, BUSINESS_VALUE, BUSINESS_CCCD)):
+            self.uc.mem_write(SERVICE + offset, pack("<HHHH", value, 0, cccd, 0))
+        self.uc.mem_write(SERVICE + 0x1C, b"\x01\x00\x00\x00\x00")
+        self.uc.mem_write(SERVICE + 0x24, pack("<I", 0x39625))
+        self.uc.mem_write(0x200032D0, b"\x01\x00")
+        self.replies = []
+        self.disconnects = []
+        for svc in (0x289F4, 0x29348):
+            self.uc.hook_add(UC_HOOK_CODE, self.transmit, begin=svc, end=svc)
+        self.uc.hook_add(UC_HOOK_CODE, self.random_bytes, begin=0x34E04, end=0x34E04)
+        self.uc.hook_add(UC_HOOK_CODE, self.disconnect, begin=0x39202, end=0x39202)
+
+    def gatt_write(self, handle, payload):
+        event = bytes(6) + pack("<H", handle) + bytes(8) + pack("<H", len(payload)) + payload
+        self.uc.mem_write(SOURCE, event)
+        run(self.uc, 0x37F44, SERVICE, SOURCE, instruction_limit=500_000)
+
+    def byte(self, address):
+        return self.uc.mem_read(address, 1)[0]
+
+    def transmit(self, uc, address, _size, _data):
+        params = uc.reg_read(UC_ARM_REG_R1)
+        value, kind, _, length_ptr, buffer_ptr = unpack("<HBxH2xII", uc.mem_read(params, 16))
+        count, = unpack("<H", uc.mem_read(length_ptr, 2))
+        record, = decode_frames(bytes(uc.mem_read(buffer_ptr, count)), "ble")
+        if not record.get("crc_ok"):
+            raise AssertionError(record)
+        self.replies.append((value, kind, bytes.fromhex(record["body"])))
+        self.finish_svc(uc, address)
+
+    def random_bytes(self, uc, _address, _size, _data):
+        if uc.reg_read(UC_ARM_REG_R1) != len(RANDOM_SAMPLE):
+            raise AssertionError("expected a ten-byte challenge")
+        uc.mem_write(uc.reg_read(UC_ARM_REG_R0), RANDOM_SAMPLE)
+        uc.reg_write(UC_ARM_REG_R0, 0)
+        uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+
+    def disconnect(self, uc, address, _size, _data):
+        self.disconnects.append((uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)))
+        self.finish_svc(uc, address)
+
+    @staticmethod
+    def finish_svc(uc, address):
+        uc.reg_write(UC_ARM_REG_R0, 0)
+        uc.reg_write(UC_ARM_REG_PC, (address + 2) | 1)
+
+
+class BleSessionTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.stock = read_flash()
+        cls.recovery = build_candidate(cls.stock)
+
+    def test_session_indications_follow_the_session_cccd_on_recovery(self):
+        for flash, repaired in ((self.stock, False), (self.recovery, True)):
+            with self.subTest(repaired=repaired):
+                gatt = SessionGatt(flash)
+                gatt.gatt_write(SESSION_CCCD, b"\x01\x00")  # Notification bit is not indication.
+                gatt.gatt_write(SESSION_VALUE, wire(b"\x00\xA2"))
+                self.assertFalse(gatt.replies)
+                gatt.gatt_write(UPDATE_CCCD, b"\x01\x00")
+                gatt.gatt_write(BUSINESS_CCCD, b"\x01\x00")
+                self.assertEqual(gatt.byte(SERVICE + 0x20), 1)
+                self.assertEqual(gatt.byte(LINK_STATE), 5)
+                gatt.gatt_write(SESSION_CCCD, b"\x02\x00")
+                self.assertEqual(gatt.byte(SERVICE + 0x1F), repaired)
+                gatt.gatt_write(SESSION_CCCD, b"\x00")  # A partial CCCD write changes nothing.
+                gatt.gatt_write(SESSION_VALUE, wire(b"\x00\xA2"))
+                self.assertEqual(gatt.replies, [(SESSION_VALUE, 2, b"\x01\xA2\x01")] if repaired else [])
+                gatt.gatt_write(SESSION_CCCD, b"\x00\x00")
+                self.assertEqual(gatt.byte(SERVICE + 0x1F), 0)
+                self.assertEqual(gatt.byte(LINK_STATE), 5)
+
+    def test_session_challenge_keeps_its_own_receive_stream(self):
+        gatt = SessionGatt(self.recovery)
+        gatt.gatt_write(SESSION_CCCD, b"\x02\x00")
+        gatt.gatt_write(BUSINESS_CCCD, b"\x01\x00")
+        challenge = wire(b"\x00\xA0")
+        gatt.gatt_write(SESSION_VALUE, challenge[:-1])
+        self.assertFalse(gatt.replies)
+        gatt.gatt_write(BUSINESS_VALUE, wire(b"\x00\x81\x02"))
+        gatt.gatt_write(SESSION_VALUE, challenge[-1:])
+        gatt.gatt_write(SESSION_VALUE, wire(b"\x00\xA2", corrupt=True))
+        self.assertEqual(gatt.replies, [(BUSINESS_VALUE, 1, b"\x01\x81\x01"),
+                                       (SESSION_VALUE, 2, b"\x01\xA0" + RANDOM_SAMPLE),
+                                       (SESSION_VALUE, 2, b"\x08\xA2")])
+
+    def test_business_subscription_recovers_after_session_verification(self):
+        gatt = SessionGatt(self.recovery)
+        gatt.gatt_write(SESSION_CCCD, b"\x02\x00")
+        gatt.gatt_write(BUSINESS_CCCD, b"\x01\x00")
+        digest = bytes(range(16))
+        gatt.uc.mem_write(SESSION_DIGEST, digest)  # Synthetic session verification data.
+        gatt.gatt_write(SESSION_VALUE, wire(b"\x00\xA1" + digest))
+        self.assertEqual(gatt.replies, [(SESSION_VALUE, 2, b"\x01\xA1\x01")])
+        self.assertEqual(gatt.byte(LINK_STATE), 4)
+        request = wire(b"\x00\x81\x02")
+        gatt.gatt_write(BUSINESS_VALUE, request)
+        self.assertEqual(len(gatt.replies), 1)
+        gatt.gatt_write(BUSINESS_CCCD, b"\x00\x00")
+        gatt.gatt_write(BUSINESS_CCCD, b"\x01\x00")
+        gatt.gatt_write(BUSINESS_VALUE, request)
+        self.assertEqual(gatt.replies[-1], (BUSINESS_VALUE, 1, b"\x01\x81\x01"))
+        gatt.gatt_write(SESSION_VALUE, wire(b"\x00\xA1" + digest[::-1]))
+        self.assertEqual(gatt.replies[-1], (SESSION_VALUE, 2, b"\x01\xA1\x00"))
+        self.assertEqual(gatt.byte(LINK_STATE), 2)
+        self.assertEqual(gatt.disconnects, [(1, 0x13)])

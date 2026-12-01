@@ -89,7 +89,7 @@ class RecoveryImageTests(TestCase):
         self.assertEqual(result(emulator, 0xF4938), STAGING_BASE)
         pages = [offset for offset in range(0, len(self.stock), PAGE_SIZE)
                  if self.stock[offset:offset + PAGE_SIZE] != self.candidate[offset:offset + PAGE_SIZE]]
-        self.assertEqual(pages, [0x28000, 0x2A000, 0x2B000, 0x46000, 0xFE000, 0xFF000])
+        self.assertEqual(pages, [0x28000, 0x2A000, 0x2B000, 0x37000, 0x46000, 0xFE000, 0xFF000])
 
     def test_combined_image_retains_advertising_retry(self):
         self.assertEqual(
