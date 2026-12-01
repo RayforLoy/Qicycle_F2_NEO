@@ -4,7 +4,7 @@
 
 ## 车身串口
 
-`0x2E918` 把 `0x3D160` 的配置传给 `0x27F00`，后者将 RX、TX、RTS、CTS 及通信参数写入驱动结构。`0x350C4` 从地址 `0x40002000` 的 UART 外设驱动中选择实现，`0x36410` 和 `0x3646E` 将引脚写入 `PSEL` 寄存器。配置对应 RX `P0.08`、TX `P0.06`、19200 baud、8N1，无硬件流控。通过 SWD 读取配置寄存器时，串口处于禁用状态，这组参数由 Flash 路径确认。线束 `RX/H` 和 `TX/L` 的方向、电平及中间接口电路待核对。[Nordic UART 寄存器](https://docs.nordicsemi.com/r/bundle/ps_nrf52840/page/uart.html)
+`0x2E918` 把 `0x3D160` 的配置传给 `0x27F00`，后者将 RX、TX、RTS、CTS 及通信参数写入驱动结构。`0x350C4` 从地址 `0x40002000` 的串口外设驱动中选择实现，`0x36410` 和 `0x3646E` 将引脚写入 `PSEL`。在仪表使用 12 V 台架电源时，SWD 实测 `ENABLE=0x08`、`PSEL.RXD=0x08`、`PSEL.TXD=0x06`、`BAUDRATE=0x004EA000`、`CONFIG=0`，即 UARTE0 已启用，RX `P0.08`、TX `P0.06`、19200 baud、8N1，无硬件流控。线束 `RX/H` 和 `TX/L` 的方向、电平及中间接口电路待核对。[Nordic UARTE 寄存器](https://docs.nordicsemi.com/r/bundle/ps_nrf52840/page/uarte.html)
 
 - 仪表发出的普通请求由 `0x2C090` 组装，内容为 `[目标号][命令号][可选参数]`。
 - `0x2CBA4` 要求应答至少 6 字节，包括 `[0x60][目标号][命令号][0x01][可选载荷][CRC 低位][CRC 高位]`。目标号和命令号要对应当前请求。格式错误不会交给 `0x2BDFC` 的业务分派。
