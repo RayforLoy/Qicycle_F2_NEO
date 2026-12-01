@@ -8,6 +8,7 @@ from unicorn.arm_const import (
     UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
 )
 
+from decode_capture import decode_frames
 from simulation.machine import SOURCE, STOP, cpu, read_flash, run
 from simulation.recovery_image import build_candidate
 from simulation.test_vehicle import (
@@ -49,7 +50,10 @@ class Gear4Tests(TestCase):
         device = Instrument(flash=self.experimental)
         device.uc.mem_write(LOCAL_GEAR, b"\x03")
         device.ble_command(b"\x00\x26\x01\x01")
-        self.assertEqual(device.take_wire_frame(), bytes.fromhex("02 21 FF 04 FF FF FF FF FF FF 3A B1 C0"))
+        wire = device.take_wire_frame()
+        self.assertEqual(wire, bytes.fromhex("02 21 FF 04 FF FF FF FF FF FF 3A B1 C0"))
+        record, = decode_frames(wire, "uart")
+        self.assertEqual(record["uart_control"]["assist_level_requested"], 4)
         self.assertEqual(device.uc.mem_read(UART_WAITING, 1), b"\x01")
         cache = device.uc.mem_read(MOTOR_CACHE, 31)
         device.receive(uart_reply(MOTOR, 0x21, payload=b"\x04"))

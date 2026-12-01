@@ -82,13 +82,37 @@ def uart_control(body):
         if lights in (0, 1):
             fields["lights_on"] = bool(lights)
         if target == 0x02:
-            if gear in range(4):
+            if gear in range(5):
                 fields["assist_level_requested"] = gear
             if power == 0x02:
                 fields["shutdown_requested"] = True
         return fields
     if len(body) == 4 and body[0] == 0x60 and body[1] in VEHICLE_TARGETS and body[2:] == b"\x21\x01":
         return {"kind": "reply", "target": VEHICLE_TARGETS[body[1]]}
+    return None
+
+
+def uart_component(body):
+    if body[0] in VEHICLE_TARGETS:
+        target, opcode = body[:2]
+        if opcode in (0x22, 0x23) and len(body) == 2:
+            return {"kind": "query", "target": VEHICLE_TARGETS[target], "opcode": opcode}
+        if opcode == 0x31 and len(body) == 17:
+            return {"kind": "request", "target": VEHICLE_TARGETS[target], "opcode": opcode,
+                    "parameter_hex": body[2:].hex()}
+
+    if len(body) < 4 or body[0] != 0x60 or body[1] not in VEHICLE_TARGETS or body[3] != 0x01:
+        return None
+    target, opcode = body[1:3]
+    fields = {"kind": "reply", "target": VEHICLE_TARGETS[target], "opcode": opcode}
+    payload = body[4:]
+    if opcode == 0x22 and len(payload) == 5:
+        return {**fields, "detail_hex": payload[:3].hex(), "ota_mode_raw": payload[3],
+                "payload_04_raw": payload[4]}
+    if opcode == 0x23 and len(payload) == 15:
+        return {**fields, "identifier_hex": payload.hex()}
+    if opcode == 0x31:
+        return {**fields, "payload_hex": payload.hex()}
     return None
 
 
@@ -153,6 +177,9 @@ def decode_frames(capture, link):
                     control = uart_control(body)
                     if control is not None:
                         record["uart_control"] = control
+                    component = uart_component(body)
+                    if component is not None:
+                        record["uart_component"] = component
         except ValueError as error:
             record.update(raw=frame.hex(" "), error=str(error))
         yield record

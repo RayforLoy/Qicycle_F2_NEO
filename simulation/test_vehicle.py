@@ -137,6 +137,80 @@ class Instrument:
 
 
 class VehicleTransportTests(TestCase):
+    def test_startup_component_records_are_reported_through_ble(self):
+        device = Instrument()
+        reports = (
+            (MOTOR, "motor_controller", b"LAB-MOTOR-00001", bytes.fromhex("12 34 56 02 78")),
+            (BMS, "bms", b"LAB-BMS-0000002", bytes.fromhex("23 45 67 01 89")),
+        )
+        for target, name, identifier, details in reports:
+            for opcode, payload, fields in (
+                (0x22, details, {"detail_hex": details[:3].hex(), "ota_mode_raw": details[3],
+                                 "payload_04_raw": details[4]}),
+                (0x23, identifier, {"identifier_hex": identifier.hex()}),
+            ):
+                with self.subTest(target=name, opcode=opcode):
+                    device.query(target, opcode)
+                    query, = decode_frames(device.take_wire_frame(), "uart")
+                    self.assertEqual(query["uart_component"], {"kind": "query", "target": name, "opcode": opcode})
+                    reply = uart_reply(target, opcode, payload)
+                    frame, = decode_frames(encode_frame(reply, "little"), "uart")
+                    self.assertEqual(frame["uart_component"], {"kind": "reply", "target": name, "opcode": opcode,
+                                                              **fields})
+                    device.receive(reply)
+
+                    device.query(target, opcode)
+                    self.assertEqual(device.take_request(), bytes((target, opcode)))
+                    malformed = uart_reply(target, opcode, b"\x7A" * (len(payload) - 1))
+                    frame, = decode_frames(encode_frame(malformed, "little"), "uart")
+                    self.assertNotIn("uart_component", frame)
+                    device.receive(malformed)
+
+        device.ble_command(b"\x00\x22")
+        device.ble_command(b"\x00\x89\x00\x00")
+        identity, values = device.notifications
+        self.assertEqual(len(identity), 65)
+        self.assertEqual(identity[23:], b"\x00\xA0\x02" + reports[0][2] + reports[0][3][:3] +
+                         b"\x00\xB0\x01" + reports[1][2] + reports[1][3][:3])
+        self.assertEqual(values, bytes.fromhex("01 89 03 01 00 00 5D 02 0C 22 56 01 17 2D 67"))
+        self.assertFalse(device.serial_output)
+
+    def test_ble_2c_passes_parameters_to_a_shared_uart_slot(self):
+        device = Instrument()
+        first = bytes.fromhex("00 01 02 03 04 05 06 07 08 09 0A 0B 0C DB C0")
+        latest = first[::-1]
+        motor_command = b"\x00\x2C\x00\xA0" + first
+        bms_command = b"\x00\x2C\x00\xB0" + latest
+        device.ble_command(motor_command, bad_crc=True)
+        device.ble_command(motor_command[:-1])
+        device.ble_command(b"\x00\x2C\x00\xC0" + first)
+        self.assertEqual(device.notifications, [b"\x08" + motor_command[1:], b"\x04\x2C\x00\x00",
+                                                b"\x04\x2C\x00\x00"])
+        self.assertFalse(device.serial_output)
+        device.notifications.clear()
+
+        device.ble_command(motor_command)
+        frame = device.take_wire_frame()
+        self.assertEqual(frame, bytes.fromhex("02 31 00 01 02 03 04 05 06 07 08 09 0A 0B 0C DB DD DB DC 83 37 C0"))
+        record, = decode_frames(frame, "uart")
+        self.assertEqual(record["uart_component"], {"kind": "request", "target": "motor_controller", "opcode": 0x31,
+                                                  "parameter_hex": first.hex()})
+        device.ble_command(motor_command)
+        device.ble_command(bms_command)
+        self.assertEqual(device.notifications, [b"\x01\x2C\x00\x01"] * 3)
+        self.assertFalse(device.serial_output)
+
+        device.receive(uart_reply(MOTOR, 0x31))
+        self.assertEqual(device.take_request(), b"\x04\x31" + latest)
+        ack = uart_reply(BMS, 0x31, b"\x17")
+        record, = decode_frames(encode_frame(ack, "little"), "uart")
+        self.assertEqual(record["uart_component"], {"kind": "reply", "target": "bms", "opcode": 0x31,
+                                                  "payload_hex": "17"})
+        device.receive(ack)
+        self.assertEqual(device.uc.mem_read(UART_WAITING, 1), b"\x00")
+        self.assertFalse(device.serial_output)
+        self.assertEqual(device.notifications, [b"\x01\x2C\x00\x01"] * 3)
+
     def test_telemetry_requests_match_wire_bytes_observed_at_the_bench(self):
         device = Instrument()
         for target, expected, length in (
