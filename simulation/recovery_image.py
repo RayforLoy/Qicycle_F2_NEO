@@ -5,6 +5,7 @@ from struct import pack_into
 
 from inspect_boot_image import APP_BASE, SETTINGS_CRC_END, SETTINGS_PAGES, inspect_image
 from simulation.gear4 import GEAR4_PATCHES, GEAR4_TAIL
+from simulation.link_freshness import LINK_PATCHES, LINK_TAIL
 
 
 STOCK_SIZE = 0x20644
@@ -73,7 +74,9 @@ def build_candidate(flash, *, experimental_gear4=False):
         raise ValueError("expected the verified stock F2 application and idle staging bank")
 
     candidate = bytearray(flash)
-    patches = (*PATCHES, GEAR4_WARNING_PATCH, *GEAR4_PATCHES) if experimental_gear4 else PATCHES
+    patches = (*PATCHES, *LINK_PATCHES)
+    if experimental_gear4:
+        patches = (*patches, GEAR4_WARNING_PATCH, *GEAR4_PATCHES)
     for address, previous_hex, code_hex in sorted(patches):
         previous = bytes.fromhex(previous_hex)
         code = bytes.fromhex(code_hex)
@@ -84,7 +87,7 @@ def build_candidate(flash, *, experimental_gear4=False):
     # The Thumb comparison runs after subtracting one from the queued gear byte.
     queued_gear_limit = 3 if experimental_gear4 else 2
     zero_gear_code = (0x46644, ZERO_GEAR_CODE.format(queued_gear_limit=queued_gear_limit))
-    tail_code = (zero_gear_code, *TAIL_CODE)
+    tail_code = (zero_gear_code, *TAIL_CODE, *LINK_TAIL)
     if experimental_gear4:
         tail_code = (*tail_code, GEAR4_WARNING_CODE, *GEAR4_TAIL)
     end = APP_BASE + STOCK_SIZE
