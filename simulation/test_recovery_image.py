@@ -7,7 +7,7 @@ from unittest import TestCase
 from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_C1_C0_2
 
-from inspect_boot_image import PAGE_SIZE, SETTINGS_PAGES, inspect_image
+from inspect_boot_image import APP_BASE, PAGE_SIZE, SETTINGS_PAGES, inspect_image
 from simulation.machine import SOURCE, cpu, read_flash, run
 from simulation.recovery_image import STAGING_BASE, build_candidate
 from simulation.test_boot import SETTINGS_RAM, advertising_trace, result, select_settings
@@ -26,6 +26,10 @@ DIAGNOSTIC_MODE = 0x20003208
 DIAGNOSTIC_IO = (0x333D8, 0x2CF3C, 0x2AAB4, 0x3ACE8, 0x3ADD8)
 TIMEOUT_FLAGS = 0x20003281
 TIMEOUT_COUNTS = 0x20003288
+BUZZER_REPEATS = 0x20003340
+BUZZER_ACTIVE = 0x20003348
+PWM_START = 0x36AAC
+PWM_STOP = 0x36B30
 ZERO = assist_request(0)
 
 
@@ -61,11 +65,17 @@ def dashboard(device):
     return [code for address, code, _ in calls if address == 0x32E0C]
 
 
+def speed_warning_tick(device):
+    calls = run(device.uc, 0x2B73C, skip=(0x3852A, PWM_START, PWM_STOP))
+    return [address for address, _, _ in calls if address in (PWM_START, PWM_STOP)]
+
+
 class RecoveryImageTests(TestCase):
     @classmethod
     def setUpClass(cls):
         cls.stock = read_flash()
         cls.candidate = build_candidate(cls.stock)
+        cls.gear4 = build_candidate(cls.stock, experimental_gear4=True)
 
     def test_extended_candidate_has_valid_bootloader_crc_and_same_staging_address(self):
         report = inspect_image(self.candidate)
@@ -87,6 +97,82 @@ class RecoveryImageTests(TestCase):
             [(15, "configure", 0), (15, "start", 0), (30, "configure", 8),
              (45, "configure", 0), (45, "start", 0)],
         )
+
+    def test_gear4_experiment_keeps_the_staging_bank_untouched(self):
+        report = inspect_image(self.gear4)
+        application = report["application"]
+        self.assertTrue(report["settings_pages_identical"])
+        self.assertTrue(application["valid_bank_0_crc"])
+        self.assertLess(APP_BASE + application["size"], STAGING_BASE)
+        self.assertEqual(application["next_bank_base"], STAGING_BASE)
+        self.assertEqual(self.candidate[0x2B7BC:0x2B7C0], self.stock[0x2B7BC:0x2B7C0])
+        settings_start = min(SETTINGS_PAGES)
+        self.assertEqual(self.gear4[STAGING_BASE:settings_start], self.stock[STAGING_BASE:settings_start])
+
+    def apply_speed_reply(self, device, speed):
+        encoded_speed = pack("<H", speed)
+        payload = bytearray(31)
+        payload[6:8] = encoded_speed
+        device.query(MOTOR)
+        self.assertEqual(device.take_request(), b"\x02\x24")
+        device.receive(uart_reply(MOTOR, payload=payload))
+        self.assertEqual(device.uc.mem_read(MOTOR_CACHE + 6, 2), encoded_speed)
+
+    def test_speed_warning_changes_only_in_experimental_gear4(self):
+        for image, flash in (("regular", self.candidate), ("gear4", self.gear4)):
+            for gear in range(5):
+                with self.subTest(image=image, gear=gear):
+                    device = dashboard_fixture(flash, ticks=1)
+                    device.uc.mem_write(LOCAL_GEAR, bytes((gear,)))
+                    muted = image == "gear4" and gear == 4
+                    for speed, pwm, active in ((14999, [], 0), (15000, [PWM_START], 1), (15001, [], 1),
+                                               (14999, [PWM_STOP], 0), (15001, [PWM_START], 1)):
+                        self.apply_speed_reply(device, speed)
+                        self.assertEqual(speed_warning_tick(device), [] if muted else pwm)
+                        self.assertEqual(device.uc.mem_read(BUZZER_ACTIVE, 1), bytes((0 if muted else active,)))
+                        self.assertEqual(device.uc.mem_read(LOCAL_GEAR, 1), bytes((gear,)))
+                        self.assertFalse(device.serial_output)
+
+    def test_gear4_entry_stops_the_ongoing_speed_warning_and_exit_restarts_it(self):
+        device = dashboard_fixture(self.gear4, ticks=1)
+        self.apply_speed_reply(device, 15000)
+        for gear, pwm, repeats in ((3, [PWM_START], 32767), (4, [PWM_STOP], 0), (4, [], 0),
+                                    (3, [PWM_START], 32767)):
+            device.uc.mem_write(LOCAL_GEAR, bytes((gear,)))
+            self.assertEqual(speed_warning_tick(device), pwm)
+            self.assertEqual(device.read32(BUZZER_REPEATS), repeats)
+            self.assertFalse(device.serial_output)
+
+    def test_gear4_preserves_factory_buzzer_and_battery_assist_protection(self):
+        device = dashboard_fixture(self.gear4, ticks=1)
+        uc = device.uc
+        uc.mem_write(LOCAL_GEAR, b"\x04")
+        self.apply_speed_reply(device, 15000)
+        pwm_boundaries = (PWM_START, PWM_STOP)
+        start, = run(uc, 0x31698, 1, skip=pwm_boundaries)
+        self.assertEqual(start[0], PWM_START)
+        self.assertEqual(device.read32(BUZZER_REPEATS), 10)
+        for expected in ([PWM_STOP, PWM_START] * 9 + [PWM_STOP]):
+            self.assertEqual(speed_warning_tick(device), [])
+            pulse, = run(uc, 0x29B9C, 0, skip=pwm_boundaries)
+            self.assertEqual(pulse[0], expected)
+        self.assertEqual(device.read32(BUZZER_REPEATS), 0)
+        self.assertEqual(speed_warning_tick(device), [])
+
+        start, = run(uc, 0x31698, 1, skip=pwm_boundaries)
+        stop, = run(uc, 0x31698, 0, skip=pwm_boundaries)
+        self.assertEqual((start[0], stop[0]), (PWM_START, PWM_STOP))
+        run(uc, 0x31698, 1, skip=pwm_boundaries)
+        self.apply_speed_reply(device, 14999)
+        self.assertEqual(speed_warning_tick(device), [PWM_STOP])
+        self.assertFalse(device.serial_output)
+
+        self.apply_speed_reply(device, 15000)
+        uc.mem_write(0x2000321A, b"\x01")  # A valid BMS reply precedes protection.
+        uc.mem_write(BMS_CACHE + 5, b"\x05")
+        self.assertEqual(speed_warning_tick(device), [PWM_START])
+        self.assertEqual(device.take_request(), ZERO)
+        self.assertEqual(uc.mem_read(LOCAL_GEAR, 1), b"\x00")
 
     def test_repeated_imperial_rendering_keeps_the_original_speed_for_ble(self):
         speed = 2534
@@ -168,6 +254,21 @@ class RecoveryImageTests(TestCase):
                 run(device.uc, 0x2CEFC, 0)
                 self.assertEqual(device.take_request(), ZERO)
                 self.assertEqual(device.uc.mem_read(LOCAL_GEAR, 1), b"\x00")
+
+    def test_gear4_replaces_the_queued_fourth_level_when_devices_are_missing(self):
+        device = dashboard_fixture(self.gear4, ticks=301)
+        consume_startup_probes(self, device)
+        device.uc.mem_write(PREVIOUS_FAULT, pack("<H", 0x3000))
+        device.query(MOTOR)
+        self.assertEqual(device.take_request(), b"\x02\x24")
+        payload = assist_request(4)
+        device.uc.mem_write(SOURCE, payload)
+        run(device.uc, 0x2CA0C, SOURCE, len(payload))
+
+        self.assertEqual(dashboard(device), [0x3000])
+        run(device.uc, 0x2CEFC, 0)
+        self.assertEqual(device.take_request(), ZERO)
+        self.assertEqual(device.uc.mem_read(LOCAL_GEAR, 1), b"\x00")
 
     def test_late_controller_identity_and_bms_reply_clear_missing_device_fault(self):
         device = dashboard_fixture(self.candidate, ticks=301)
