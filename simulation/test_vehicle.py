@@ -4,7 +4,7 @@ from binascii import crc_hqx
 from struct import pack, unpack
 from unittest import TestCase
 
-from unicorn import UC_HOOK_CODE
+from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_WRITE
 from unicorn.arm_const import (
     UC_ARM_REG_C1_C0_2,
     UC_ARM_REG_LR,
@@ -16,7 +16,7 @@ from unicorn.arm_const import (
 )
 
 from decode_capture import decode_frames
-from simulation.machine import SOURCE, cpu, initialize_ram, run
+from simulation.machine import SOURCE, STOP, cpu, initialize_ram, run
 
 
 MOTOR = 0x02
@@ -347,6 +347,38 @@ class VehicleTransportTests(TestCase):
 
 
 class VehicleControlTests(TestCase):
+    def test_shutdown_detaches_bus_and_button_pins_before_requesting_system_off(self):
+        uc = Instrument().uc
+        system_off = 0x40000500
+        pin_configuration = 0x50000700
+        uc.mem_map(0x40000000, 0x1000)
+        run(uc, 0x35D50)  # Initialize the shutdown callbacks.
+        gpio_writes = []
+        power_writes = []
+
+        def record_gpio(_uc, _access, address, _size, value, _data):
+            gpio_writes.append((address, value))
+
+        def record_power(_uc, _access, _address, _size, value, _data):
+            power_writes.append((value, tuple(gpio_writes)))
+
+        def stop_after_power_write(emulator, _address, _size, _data):
+            # The real firmware loops forever after requesting System OFF.
+            emulator.reg_write(UC_ARM_REG_PC, STOP | 1)
+
+        uc.hook_add(UC_HOOK_MEM_WRITE, record_gpio, begin=0x50000000, end=0x50000FFF)
+        uc.hook_add(UC_HOOK_MEM_WRITE, record_power, begin=system_off, end=system_off + 3)
+        uc.hook_add(UC_HOOK_CODE, stop_after_power_write, begin=0x3AE80, end=0x3AE80)
+        run(uc, 0x3B4F2, skip=(0x279C4, 0x37204, 0x27E78))
+        self.assertEqual(len(power_writes), 1)
+        value, prior_gpio_writes = power_writes[0]
+        self.assertEqual(value, 1)
+        self.assertIn((0x5000050C, 1 << 6), prior_gpio_writes)  # UART TX OUTCLR.
+        final_configurations = dict(prior_gpio_writes)
+        for pin in (6, 8, 24, 25, 26, 27):
+            self.assertEqual(final_configurations[pin_configuration + 4 * pin], 2)
+        self.assertNotIn(pin_configuration + 4 * 16, final_configurations)
+
     def test_brake_diagnostic_cannot_progress_from_normal_post_start_replies(self):
         skipped_io = (0x333D8, 0x2CF3C, 0x2AAB4, 0x3ACE8, 0x3ADD8)
         for started in (0, 1):
