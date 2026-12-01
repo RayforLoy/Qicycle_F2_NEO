@@ -1,7 +1,7 @@
 """Exercise actual Thumb changes against the original UART and bootloader."""
 
 from collections import Counter
-from struct import pack
+from struct import pack, unpack
 from unittest import TestCase
 
 from unicorn import UC_HOOK_CODE
@@ -12,7 +12,7 @@ from simulation.machine import SOURCE, cpu, read_flash, run
 from simulation.recovery_image import STAGING_BASE, build_candidate
 from simulation.test_boot import SETTINGS_RAM, advertising_trace, result, select_settings
 from simulation.test_vehicle import (
-    BMS, BMS_CACHE, BOOT_PROBES, BRAKE_TEST_FLAGS, MOTOR, MOTOR_CACHE, POLL, STARTUP_FLAG,
+    BLE_LINK_STATE, BMS, BMS_CACHE, BOOT_PROBES, BRAKE_TEST_FLAGS, MOTOR, MOTOR_CACHE, POLL, STARTUP_FLAG,
     UART_TIMEOUT_MS, UART_WAITING, Instrument, assist_request, light_request, uart_reply,
 )
 
@@ -87,6 +87,41 @@ class RecoveryImageTests(TestCase):
             [(15, "configure", 0), (15, "start", 0), (30, "configure", 8),
              (45, "configure", 0), (45, "start", 0)],
         )
+
+    def test_repeated_imperial_rendering_keeps_the_original_speed_for_ble(self):
+        speed = 2534
+        tag = 0xA7
+        speed_address = MOTOR_CACHE + 6
+        for label, flash, imperial_values in (
+            ("stock", self.stock, ((15, 1573), (9, 976), (6, 606))),
+            ("candidate", self.candidate, ((15, speed),) * 3),
+        ):
+            with self.subTest(image=label):
+                device = Instrument(flash=flash)
+                payload = bytearray(31)
+                payload[6:8] = pack("<H", speed)
+                payload[0x1A] = tag
+                device.query(MOTOR)
+                self.assertEqual(device.take_request(), b"\x02\x24")
+                device.receive(uart_reply(MOTOR, payload=payload))
+
+                def render_and_read():
+                    call, = run(device.uc, 0x2B478, skip=(0x334FC,))
+                    self.assertEqual(call[0], 0x334FC)
+                    cached, = unpack("<H", device.uc.mem_read(speed_address, 2))
+                    return call[1], cached
+
+                self.assertEqual([render_and_read() for _ in range(3)], [(25, speed)] * 3)
+                device.uc.mem_write(0x20003434, b"\x01")
+                self.assertEqual(tuple(render_and_read() for _ in range(3)), imperial_values)
+
+                expected_ble_speed = pack(">H", imperial_values[-1][1])
+                device.ble_command(bytes.fromhex("00 24 00 A0"))
+                reply = device.notifications.pop()
+                self.assertEqual((reply[10:12], reply[30]), (expected_ble_speed, tag))
+                device.uc.mem_write(BLE_LINK_STATE, b"\x05")
+                run(device.uc, 0x29EAC)
+                self.assertEqual(device.notifications.pop(), b"\x00\x86\x00" + expected_ble_speed + bytes((tag,)))
 
     def test_first_missing_device_fault_enqueues_zero_and_polling_continues_without_replies(self):
         device = dashboard_fixture(self.candidate)

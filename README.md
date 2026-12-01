@@ -44,18 +44,18 @@ $py = Join-Path $env:LOCALAPPDATA 'QicycleF2Neo\pyocd-venv\Scripts\python.exe'
 & $py -m simulation --flash .\scratch\f2-after-ble-validation-20261201-164035\flash.read1.bin
 ```
 
-首次备份与近期 SWD 双读镜像均通过 48 项测试，其中 39 项覆盖原固件，9 项对照合并候选。
+首次备份与近期 SWD 双读镜像均通过 49 项测试，其中 39 项覆盖原固件，10 项对照合并候选。
 
 | 分组 | 本地覆盖 | 台架验证与待测项 |
 | --- | --- | --- |
 | [启动与广播](simulation/test_boot.py) | 11 项。CRC 覆盖范围、设置页选择、原版复位、候选重试、三页变更和回退 | 实机临时重映射跨过原复位窗口，随后 BLE 查询成功。持久写入和断电重启待测。 |
-| [显示与 BLE](simulation/test_display.py) | 9 项。纯色全帧、背光、单位、通知分片、日历 I²C、诊断时限、车速及电量相关画面 | 台架比对纯色、背光、RTC，以及合成 BMS 数据驱动的充电画面、缓存和 BLE。日历写入和整车遥测驱动的画面待测。 |
+| [显示与 BLE](simulation/test_display.py) | 9 项。纯色全帧、背光、单位、通知分片、日历 I²C、诊断时限、车速及电量相关画面 | 台架比对纯色、背光、RTC，以及合成回包驱动的车速、充电画面、缓存和 BLE。日历写入和整车遥测驱动的画面待测。 |
 | [车辆通信与控制](simulation/test_vehicle.py) | 19 项。UART 队列、遥测、异常帧、工厂查询、实体按键、档位、灯光、刹车缓存、轮询停滞及关机引脚配置 | 台架捕获档位、灯光、轮询、连续零档及关机帧，并回放工厂查询。真实回复、整车执行结果及 `KEY` 电平待测。 |
 
 本轮独立 12 V 台架复核的日志在本地 `scratch/f2-simulation-bench-20261201-165703/`。8 秒内收到 40 条 CRC 正确的 TX 轮询，共 30 条 `02/24` 和 10 条 `04/24`，RX FIFO 为空。候选与回退的三页 HEX 文件和验证清单位于本地 `scratch/f2-advertising-three-pages/`。用两份 HEX 在后续 SWD 转储上顺次模拟应用和回退，启动 CRC 均正确，回退后完整镜像逐字节一致。
 
 ### 合并候选
 
-[`simulation/recovery_image.py`](simulation/recovery_image.py) 在本机镜像中合并已验证的 BLE 广播改动与两项实验性改动，分别处理[缺报后轮询停滞](docs/vehicle-telemetry.md#缺少车身回包后的轮询停滞)和[刹车诊断](docs/firmware-entrypoints.md#刹车诊断)。回归覆盖两类轮询恢复、零档优先、正常和受限的档位请求、灯光、刹车状态和 Bootloader 校验。新增 Thumb 指令位于原应用末页空白区。应用 CRC 覆盖长度增至 `0x20774`，CRC 为 `158EF483`，原 Bootloader 计算的备用区仍从 `0x47000` 开始。
+[`simulation/recovery_image.py`](simulation/recovery_image.py) 生成包含 BLE 广播、缺报后轮询、刹车诊断和英制车速修正的候选镜像。回归覆盖两类轮询恢复、零档优先、正常和受限的档位请求、灯光、刹车、车速换算和 Bootloader 校验。较长的替换例程位于原应用末页空白区。应用 CRC 覆盖长度为 `0x20774`，本版 CRC 为 `FB3F54E2`，原 Bootloader 计算的备用区仍从 `0x47000` 开始。
 
-台架 Flash 已通过双读。基于该镜像生成的候选、回退 HEX 和页校验在本机 `scratch/f2-limited-recovery-20261201-171403/`。两份 HEX 各包含 `0x28000`、`0x2A000`、`0x2B000`、`0x46000`、`0xFE000`、`0xFF000` 六个完整页，离线应用候选及回退可逐字节还原。UART 轮询和刹车诊断均通过临时上板验证，刹车试验使用软件 RX FIFO 回放合成应答。合并候选的持久上板测试待确认。[UART 台架对照](docs/vehicle-telemetry.md#缺少车身回包后的轮询停滞) · [刹车诊断台架对照](docs/firmware-entrypoints.md#独立台架对照)
+台架 Flash 已通过双读。新版候选、回退 HEX 和页校验在本机 `scratch/f2-limited-recovery-20261201-180106/`。两份 HEX 各包含 `0x28000`、`0x2A000`、`0x2B000`、`0x46000`、`0xFE000`、`0xFF000` 六个完整页，离线应用候选及回退可逐字节还原。UART 轮询、刹车诊断和英制修正分别通过临时上板验证，完整候选的持久刷写仍待确认。[UART 台架对照](docs/vehicle-telemetry.md#缺少车身回包后的轮询停滞) · [刹车诊断台架对照](docs/firmware-entrypoints.md#独立台架对照) · [车速与英制显示](docs/vehicle-telemetry.md#车速与英制显示)

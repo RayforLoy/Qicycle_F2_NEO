@@ -9,13 +9,14 @@ from inspect_boot_image import APP_BASE, SETTINGS_CRC_END, SETTINGS_PAGES, inspe
 STOCK_SIZE = 0x20644
 STAGING_BASE = 0x47000
 
-# Fixed Thumb edits with their expected stock bytes. Branch targets are in the
-# formerly erased tail of the final application page, before the staging bank.
+# Fixed Thumb edits with their expected stock bytes. The longer replacement
+# routines use the formerly erased tail before the staging bank.
 PATCHES = (
     (0x288AA, "05 46 0D B1 28 46 5C E7", "08 28 10 D0 00 B1 5C E7"),  # Previously tested BLE retry fix.
     (0x2ABDA, "52 48 40 7F", "1B F0 BE FD"),  # BL 0x4675A, brake diagnostic sample.
     (0x2ACBC, "19 48 40 7F", "1B F0 4D FD"),  # BL 0x4675A, brake release sample.
     (0x2AFB4, "01 F0 C2 FF", "1B F0 46 FB"),  # BL 0x46644, automatic zero-gear submission.
+    (0x2B494, "05 49 08 81", "02 E0 00 BF"),  # Render the converted speed without changing the cache.
     (0x2BC96, "15 48 00 78", "1A F0 03 BD"),  # B.W 0x466A0, steady poll dispatch.
     (0x2BF02, "48 77 08 46", "1A F0 1D FC"),  # BL 0x46740, retain brake sample and clear visible cache.
 )
