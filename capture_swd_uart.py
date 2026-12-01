@@ -4,7 +4,7 @@ import argparse
 import json
 from math import isfinite
 from pathlib import Path
-from time import monotonic, sleep
+from time import monotonic_ns, sleep
 
 from pyocd.core import exceptions
 
@@ -23,6 +23,7 @@ STATE_REGISTERS = {
     "uart_baudrate": 0x40002524,
     "rx_mode_latched": 0x2000327C,
     "rx_mode_current": 0x20003278,
+    "dashboard_ticks": 0x2000323C,
 }
 
 
@@ -54,7 +55,7 @@ def new_bytes(memory, fifo, buffer, previous):
     return write, data
 
 
-def sample(memory, seconds, output):
+def sample(memory, seconds, output, *, on_chunk=None, should_stop=None):
     positions = {name: write_position(memory, *layout) for name, layout in FIFOS.items()}
     captured = {name: bytearray() for name in FIFOS}
     report = {
@@ -62,18 +63,25 @@ def sample(memory, seconds, output):
         "initial_state": {name: memory.read32(addr) for name, addr in STATE_REGISTERS.items()},
     }
     output.mkdir(parents=True, exist_ok=False)
-    start = monotonic()
+    start = monotonic_ns()
+    end = start + int(seconds * 1_000_000_000)
     try:
-        while monotonic() - start < seconds:
+        while monotonic_ns() < end and not (should_stop and should_stop()):
             for name, layout in FIFOS.items():
                 positions[name], data = new_bytes(memory, *layout, positions[name])
+                if data and on_chunk is not None:
+                    on_chunk(name, monotonic_ns(), len(captured[name]), len(data))
                 captured[name].extend(data)
             sleep(0.005)
     except (OSError, RuntimeError, exceptions.Error, KeyboardInterrupt) as error:
         report["interrupted"] = str(error) or type(error).__name__
         raise
     finally:
-        report["elapsed_seconds"] = round(monotonic() - start, 3)
+        finished = monotonic_ns()
+        report["elapsed_seconds"] = round((finished - start) / 1_000_000_000, 3)
+        if on_chunk is not None:
+            report["start_monotonic_ns"] = start
+            report["end_monotonic_ns"] = finished
         report["final_write_positions"] = positions
         report["captured_bytes"] = {name: len(data) for name, data in captured.items()}
         for name, data in captured.items():

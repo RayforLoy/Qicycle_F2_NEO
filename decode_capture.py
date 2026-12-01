@@ -36,8 +36,10 @@ def telemetry_fields(target, payload, link):
             "source": "motor_controller",
             "speed_raw": speed,
             "distance_counter": int.from_bytes(payload[8:12], byteorder),
+            "controller_payload_0f": payload[0x0F],
             "fault_raw": payload[0x15],
             "state_raw": payload[0x16],
+            "controller_payload_1a": payload[0x1A],
             "diagnostic_brake_state": payload[0x1B],
         }
         if link == "uart":

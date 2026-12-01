@@ -42,10 +42,9 @@ def decode_fault_record(data, *, ble=False):
     }
 
 
-def read_fds_history(flash):
+def fds_records(flash):
     if len(flash) != FLASH_SIZE:
         raise ValueError("expected a full 1 MiB F2 Flash backup")
-    latest = {}
     found_data_page = False
     for base in range(0, len(flash), PAGE_SIZE):
         if flash[base:base + len(FDS_DATA_TAG)] != FDS_DATA_TAG:
@@ -61,13 +60,20 @@ def read_fds_history(flash):
             end = start + 4 * words
             if end > page_end:
                 raise ValueError(f"FDS record at 0x{offset:05X} exceeds its page")
-            if RIDE_INDEX <= file_id <= FAULT_FILE and key not in (0, 0xFFFF) and record_id != 0xFFFFFFFF:
-                previous = latest.get((file_id, key))
-                if previous is None or record_id > previous[0]:
-                    latest[file_id, key] = (record_id, flash[start:end])
+            if key not in (0, 0xFFFF) and record_id != 0xFFFFFFFF:
+                yield file_id, key, record_id, flash[start:end]
             offset = end
     if not found_data_page:
         raise ValueError("no FDS data pages found")
+
+
+def read_fds_history(flash):
+    latest = {}
+    for file_id, key, record_id, data in fds_records(flash):
+        if RIDE_INDEX <= file_id <= FAULT_FILE:
+            previous = latest.get((file_id, key))
+            if previous is None or record_id > previous[0]:
+                latest[file_id, key] = (record_id, data)
     return latest
 
 

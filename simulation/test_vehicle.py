@@ -6,6 +6,7 @@ from unittest import TestCase
 
 from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import (
+    UC_ARM_REG_C1_C0_2,
     UC_ARM_REG_LR,
     UC_ARM_REG_PC,
     UC_ARM_REG_R0,
@@ -29,6 +30,9 @@ RX_FIFO_WRITE_COUNT = 0x200042DC
 SOC = BMS_CACHE + 5
 GPIO_INPUT = 0x50000510
 RTC_COUNTER = 0x40024504
+STARTUP_FLAG = 0x20003214
+BLE_LINK_STATE = 0x200032E0
+BRAKE_TEST_FLAGS = 0x2000325C
 POLL = 0x2BBD4
 BOOT_PROBES = (
     (MOTOR, 0x22, 5),
@@ -169,6 +173,31 @@ class VehicleTransportTests(TestCase):
                 self.assertEqual(device.uc.mem_read(UART_WAITING, 1), b"\x00")
                 self.assertEqual(device.read32(RX_FIFO_WRITE_COUNT), len(wire))
 
+    def test_motor_reply_normalization_and_ble_passthrough(self):
+        offsets = (0x0F, 0x16, 0x1A, 0x1B)
+        payload = bytearray(31)
+        wire_values = (1, 0x11, 0xA7, 1)
+        for offset, value in zip(offsets, wire_values, strict=True):
+            payload[offset] = value
+        for started, expected in ((0, wire_values), (1, (0, 1, 0xA7, 0))):
+            with self.subTest(started=started):
+                device = Instrument()
+                device.uc.mem_write(STARTUP_FLAG, bytes((started,)))
+                device.query(MOTOR)
+                self.assertEqual(device.take_request(), b"\x02\x24")
+                device.receive(uart_reply(MOTOR, payload=bytes(payload)))
+                cache = device.uc.mem_read(MOTOR_CACHE, 31)
+                self.assertEqual(tuple(cache[offset] for offset in offsets), expected)
+
+                device.ble_command(bytes.fromhex("00 24 00 A0"))
+                notification, = device.notifications
+                self.assertEqual(notification[:4], bytes.fromhex("01 24 00 A0"))
+                self.assertEqual(tuple(notification[4 + offset] for offset in offsets), expected)
+
+                device.uc.mem_write(BLE_LINK_STATE, b"\x05")
+                run(device.uc, 0x29EAC)
+                self.assertEqual(device.notifications[-1], bytes.fromhex("00 86 00 00 00 A7"))
+
     def test_reply_validation_clears_waiting_transaction_without_updating_cache(self):
         payload = bytes(range(31))
         valid = uart_reply(MOTOR, payload=payload)
@@ -223,7 +252,7 @@ class VehicleTransportTests(TestCase):
             self.assertEqual(device.take_request(), bytes((target, 0x24)))
             device.receive(uart_reply(target, payload=bytes(31 if target == MOTOR else 18)))
 
-    def test_polling_on_isolated_bench_continues_without_replies(self):
+    def test_poll_function_retries_then_alternates_without_replies(self):
         device = Instrument()
         device.uc.mem_write(UART_TIMEOUT_MS, pack("<I", 180))
         device.uc.mem_write(0x20003214, b"\x01")  # Started by subscribing to BLE.
@@ -238,6 +267,60 @@ class VehicleTransportTests(TestCase):
             self.assertEqual(device.read32(UART_FLAGS), 0x20)
         self.assertEqual(observed, retries + repeat * 4)
         self.assertEqual(device.read32(RX_FIFO_WRITE_COUNT), 0)
+
+    def test_dashboard_missing_devices_can_starve_polls_with_zero_gear_requests(self):
+        device = Instrument()
+        uc = device.uc
+        uc.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)
+        uc.mem_write(STARTUP_FLAG, b"\x01")
+        uc.mem_write(0x20003270, b"\x01")  # Display initialized.
+        uc.mem_write(0x20003268, pack("<I", 20))  # Initial reply grace period elapsed.
+        uc.mem_write(0x20003260, pack("<I", 1))  # Keep these cycles outside the FDS housekeeping interval.
+        uc.mem_write(0x2000323C, pack("<I", 300))
+        uc.mem_write(UART_TIMEOUT_MS, pack("<I", 180))
+        uc.hook_add(UC_HOOK_CODE, device.peripheral_boundary, begin=0x3B934, end=0x3B934)  # RTC unavailable.
+        for target, opcode, _ in BOOT_PROBES:
+            for _ in range(3):
+                run(uc, POLL)
+                self.assertEqual(device.take_request(), bytes((target, opcode)))
+                run(uc, 0x2CEFC, 0)
+
+        def dashboard_tick():
+            calls = run(
+                uc, 0x2B88C, 0, 0,
+                skip=(0x3851E, 0x3852A, 0x3853A, 0x3B1A8, 0x2B52C, 0x32E0C, 0x330A8, 0x29ABC),
+                instruction_limit=5_000_000,
+            )
+            return [code for address, code, _ in calls if address == 0x32E0C]
+
+        self.assertEqual(dashboard_tick(), [])
+        self.assertEqual(device.read32(0x2000323C), 301)
+        self.assertEqual(device.take_request(), b"\x02\x24")
+        run(uc, 0x2CEFC, 0)
+        self.assertFalse(device.serial_output)
+
+        self.assertEqual(dashboard_tick(), [0x3000])
+        self.assertEqual(device.take_request(), b"\x02\x24")
+        zero_gear = encode_frame(assist_request(0), "little")
+        run(uc, 0x2CEFC, 0)
+        self.assertEqual(device.take_wire_frame(), zero_gear)
+        for _ in range(3):
+            self.assertEqual(uc.mem_read(0x20003435, 1), b"\x00")
+            self.assertEqual(dashboard_tick(), [0x3000])
+            self.assertFalse(device.serial_output)
+            run(uc, 0x2CEFC, 0)
+            self.assertEqual(device.take_wire_frame(), zero_gear)
+            self.assertEqual(uc.mem_read(UART_WAITING, 1), b"\x01")
+
+        self.assertEqual(dashboard_tick(), [0x3000])
+        self.assertFalse(device.serial_output)
+        device.receive(uart_reply(MOTOR, 0x21))
+        self.assertEqual(device.take_wire_frame(), zero_gear)  # The tick already queued another one.
+        device.receive(uart_reply(MOTOR, 0x21))
+        self.assertEqual(uc.mem_read(UART_WAITING, 1), b"\x00")
+        self.assertFalse(device.serial_output)
+        dashboard_tick()
+        self.assertIn(device.take_request(), (b"\x02\x24", b"\x04\x24"))
 
     def test_received_speed_and_bms_status_are_used_by_application(self):
         device = Instrument()
@@ -264,6 +347,24 @@ class VehicleTransportTests(TestCase):
 
 
 class VehicleControlTests(TestCase):
+    def test_brake_diagnostic_cannot_progress_from_normal_post_start_replies(self):
+        skipped_io = (0x333D8, 0x2CF3C, 0x2AAB4, 0x3ACE8, 0x3ADD8)
+        for started in (0, 1):
+            with self.subTest(started=started):
+                device = Instrument()
+                device.uc.mem_write(STARTUP_FLAG, bytes((started,)))
+                run(device.uc, 0x2AAF4, skip=(0x333D8,))  # Enter the diagnostic.
+                self.assertEqual(device.uc.mem_read(STARTUP_FLAG, 1), bytes((started,)))
+                for value, flags in ((1, b"\x01\x00"), (0, b"\x01\x00"), (1, b"\x01\x01")):
+                    device.query(MOTOR)
+                    self.assertEqual(device.take_request(), b"\x02\x24")
+                    payload = bytearray(31)
+                    payload[0x1B] = value
+                    device.receive(uart_reply(MOTOR, payload=bytes(payload)))
+                    self.assertEqual(device.uc.mem_read(MOTOR_CACHE + 0x1B, 1), bytes((0 if started else value,)))
+                    run(device.uc, 0x2AB98, skip=skipped_io)
+                    self.assertEqual(device.uc.mem_read(BRAKE_TEST_FLAGS, 2), b"\x00\x00" if started else flags)
+
     def test_bench_ble_assist_and_light_transactions(self):
         device = Instrument()
         device.uc.mem_write(0x20003435, b"\x02")

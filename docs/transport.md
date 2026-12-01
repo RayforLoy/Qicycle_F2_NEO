@@ -31,6 +31,18 @@ python .\decode_capture.py --link uart .\scratch\f2-uart\rx.bin
 
 在当前独立 12 V 台架上采了 8 秒，TX 写计数增加 195，得到连续 39 帧，CRC 全部正确，其中 `02/24` 29 帧、`04/24` 10 帧。RX 写计数保持为零。本次采集证实了仪表端字节顺序。线束端电气时序需通过实物信号测量。原始文件在本机 `scratch/f2-swd-uart-20261201-162353/`。
 
+### 联合采集 SWD 和 BLE
+
+[`capture_vehicle_link.py`](../capture_vehicle_link.py) 需要 pyOCD 和 Bleak。它从备份读取仪表标识并匹配 `F2` 广播，订阅 `0004`，在同一进程内启动 SWD FIFO 采样。BLE 端轮流发送 `00 24 00 A0` 和 `00 24 00 B0` 读取遥测缓存，并接收主动 `86` 通知。对车身 UART 仅做 SWD 读取。
+
+```powershell
+python .\capture_vehicle_link.py --probe '<CMSIS-DAP-ID>' --flash .\backups\f2-original-20261201-152225\flash.read1.bin --seconds 30 --output .\scratch\f2-paired
+```
+
+输出保存四路原始字节、`chunks.jsonl` 和按时间排序的 `frames.jsonl`。`elapsed_ns` 使用同一个主机单调时钟，来自完成帧的最后一个采样块。`uart/capture.json` 另记录 SWD 采样窗口，可选取两条链路重叠的区间。由于经过 BLE 回调调度和 SWD 轮询，该时间适合依时间对照帧及字段，线束上的位时序仍需逻辑分析仪。缓存字段可能经过仪表处理，比较前应参照[车辆遥测](vehicle-telemetry.md#uart-遥测回包)。
+
+一次较晚启动的独立台架采集同时得到 16 条 CRC 正确的 BLE 缓存回复、7 条 `86` 通知和 60 条 UART `02/21 FF 00 FF FF FF FF FF FF`。12 秒内 UART RX 为空，UART TX 全部为零档请求。原始文件在 `scratch/f2-paired-20261201-170121/`。该现象对应[缺少车身回包后的轮询停滞](vehicle-telemetry.md#缺少车身回包后的轮询停滞)。
+
 ### UART 接收模式和事务
 
 `0x2E974` 在初始化时配置并采样 `P0.16`，将值存入 `0x2000327C` 和 `0x20003278`。`0x2CCAC` 按保存的值选择接收模式。高电平走 SLIP，低电平走以换行或 128 字节为边界的工厂命令处理。指令仿真在初始化后翻转模拟 GPIO，接收仍沿用启动采样值。台架上 `P0.16` 的 `PIN_CNF=0x0C`，对应上拉输入，实时输入和两个保存值均为 `1`。`P0.08` 为无上拉输入，台架采样为高。`P0.16` 与线束 `KEY` 的物理关系仍待核对。[Nordic GPIO 寄存器](https://docs.nordicsemi.com/r/bundle/ps_nrf52840/page/gpio.html)
