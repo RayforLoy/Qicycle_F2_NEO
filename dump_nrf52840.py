@@ -4,7 +4,7 @@ import argparse
 import hashlib
 import struct
 import tempfile
-from contextlib import chdir
+from contextlib import chdir, contextmanager
 from pathlib import Path
 
 from pyocd.core import exceptions
@@ -45,11 +45,8 @@ def read_images(memory, output):
     (output / "SHA256SUMS.txt").write_text("".join(checksums), encoding="ascii", newline="\n")
 
 
-def dump(probe_id, frequency, output):
-    output = output.resolve()
-    if output.exists():
-        raise RuntimeError(f"Output directory already exists: {output}")
-
+@contextmanager
+def open_memory(probe_id, frequency):
     # An empty project directory prevents loading pyOCD config or user scripts.
     with tempfile.TemporaryDirectory(prefix="qicycle-swd-") as project_dir, chdir(Path.cwd()):
         session = ConnectHelper.session_with_chosen_probe(
@@ -97,9 +94,17 @@ def dump(probe_id, frequency, output):
                     f"flash={pages} x {page_size} bytes",
                     flush=True,
                 )
-                read_images(memory, output)
+                yield memory
             finally:
                 dp.disconnect()
+
+
+def dump(probe_id, frequency, output):
+    output = output.resolve()
+    if output.exists():
+        raise RuntimeError(f"Output directory already exists: {output}")
+    with open_memory(probe_id, frequency) as memory:
+        read_images(memory, output)
 
 
 def main():

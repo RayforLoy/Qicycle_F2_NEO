@@ -26,6 +26,7 @@ Flash SHA-256 为 `90f7e9916b788ad098954f3500df7f37d995ae0588a61b5dc536827cef4a9
 
 - [BLE 广播与刹车测试入口](docs/firmware-entrypoints.md)
 - [BLE 与车身 UART 帧格式](docs/transport.md)
+- [SWD 串口采集工具](capture_swd_uart.py)
 - [LCD 接口、像素格式与界面路径](docs/display.md)
 - [控制器、BMS 遥测与单位设置](docs/vehicle-telemetry.md)
 - [实体按键、BLE 控制与关机流程](docs/vehicle-control.md)
