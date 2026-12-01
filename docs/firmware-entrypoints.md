@@ -1,0 +1,45 @@
+# F2 工程版 BLE 广播与刹车测试入口
+
+2026-12-01，基于 README 中 SHA-256 对应的 Flash 镜像。下列地址均为 MCU Flash 或 RAM 地址。
+
+## 固件布局
+
+| 地址 | 证据 |
+| --- | --- |
+| `0x00000` | MBR 向量表 |
+| `0x01000` | SoftDevice 向量表 |
+| `0x03004` | SoftDevice magic `0x51B1E5DB`，下一字为 `0x26000`，FWID 为 `0x00AE`，对应 S140 6.1.0 |
+| `0x26000` | 应用向量表，复位入口 `0x263C4` |
+| `0x47000` | 与 `0x26000` 起的 33 个 Flash 页逐页一致，向量仍指向 `0x26000` 区域 |
+| `0xF1000` | Bootloader 向量表，UICR `0x10001014` 指向此处。引导程序含 `DfuTarg` 字样 |
+
+SoftDevice 识别依据见 [Nordic Bootloader Information](https://docs.nordicsemi.com/r/bundle/nrf5_sdk_v15.2.0/page/group_nrf_bootloader_info.html) 和 [Nordic S140 发布说明](https://devzone.nordicsemi.com/cfs-file/__key/support-attachments/beef5d1b77644c448dabff31668f3a47-6f0f91ffb34b4a8b9decf66384ca75db/s140_5F00_nrf52_5F00_6.1.1_5F00_release_2D00_notes.pdf#page=4)。
+
+## BLE 广播
+
+- `0x2791C` 是主程序启动期间调用的 BLE 初始化函数。`0x31BA4` 以 SVC `0x7C` 设置两个字节的 GAP 名字，`0x31BF4` 处为 `F2`。
+- `0x27700` 配置广告，启用完整设备名，厂商数据 ID 为 `0x0352`，载荷为 10 字节。
+- 启动时安排约 200 ms 周期任务。回调 `0x2B88C` 在状态满足时进入 `0x279B0`，等待状态期间还有计数到 15 后尝试广播的路径。`0x288A8` 和 `0x288BA` 通过 SVC `0x72`、`0x73` 分别配置并启动广告。此路径由固件自动执行。
+- Windows BLE 扫描收到 `F2`，厂商 ID 和数据长度均与镜像一致。WinRT 将广告标记为可连接。
+- `AT^BLE` 在 `0x3D1DC` 的命令表，处理器位于 `0x2F354`。参数分支解析六字节蓝牙地址，并调用持久配置写入路径。
+
+SVC 编号见 [Nordic S140 6.1.0 GAP API](https://docs.nordicsemi.com/r/bundle/s140_v6.1.0_api/page/group_b_l_e_g_a_p_e_n_u_m_e_r_a_t_i_o_n_s.html)。
+
+### 实测 GATT
+
+Windows WinRT 枚举出标准 GAP `1800`、GATT `1801`、设备信息 `180A`、Nordic DFU `FE59` 和应用服务 `aa210001-2a75-43c8-9d6f-d757468c80e9`。应用 UUID 基址位于 Flash `0x3CAE0`，在 `0x29358` 有引用。全量特征枚举两次未完成，单独查询应用服务后成功取得以下结果。此次连接只做了服务和特征发现。
+
+| 应用特征 UUID | GATT 属性 |
+| --- | --- |
+| `aa210002-2a75-43c8-9d6f-d757468c80e9` | Write、Indicate |
+| `aa210003-2a75-43c8-9d6f-d757468c80e9` | Write、Notify |
+| `aa210004-2a75-43c8-9d6f-d757468c80e9` | Write、Notify |
+
+## 刹车诊断
+
+开机后在 8 秒内依次短按 **`+ − − + + + − − − −`**。固件中的诊断提示要求长按电源键退出。静态分析已确认按键路径，实车进入、屏显和退出待验证。
+
+- 应用启动初始化解压缩 `0x46554` 起的 Flash 数据，写到 `0x20003068`，长度 `0x3F8`。其中 `0x20003324` 的十字节模式为 `19 18 18 19 19 19 18 18 18 18`（十六进制）。
+- `0x2985A` 在按下事件调用 `0x29738` 比对序列。错误按键重置进度，可用作新序列首键。`0x2974A` 比较 `0x1F40`（8000 ms），`0x297AC` 要求十个事件。
+- `0x297E4` 将 `0x18` 的短按映射到降档事件 `2`，将 `0x19` 的短按映射到升档事件 `1`。`0x2A3FE` 和 `0x2A426` 分别验证降档和升档方向。
+- 序列匹配后，`0x297BA` 调用 `0x2AAF4`，置刹车测试状态并将测试提示交给文本渲染路径。`0x2AB98` 根据两路刹车状态进入后续测试，并在通过后走自动退出分支。

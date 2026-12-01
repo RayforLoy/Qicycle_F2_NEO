@@ -21,3 +21,7 @@
 Flash SHA-256 为 `90f7e9916b788ad098954f3500df7f37d995ae0588a61b5dc536827cef4a9608`。原始分区镜像和校验清单位于本机 `backups/`，其中 FICR 含芯片专属数据。
 
 [`dump_nrf52840.py`](dump_nrf52840.py) 使用 Python 3.12 与 pyOCD 0.46.1，可指定探针 ID 和新的输出目录。脚本先读取调试访问状态，再通过 SWD 双读并校验。探针可通过 `python -m pyocd list --probes` 列出。
+
+## 逆向记录
+
+- [BLE 广播与刹车测试入口](docs/firmware-entrypoints.md)
