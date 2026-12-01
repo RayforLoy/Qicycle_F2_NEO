@@ -28,13 +28,18 @@ def unescape(frame):
 def telemetry_fields(target, payload, link):
     byteorder = CRC_ORDER[link]
     if target == 0x02 and len(payload) == 31:
-        speed_key = "speed_centi_kph" if link == "uart" else "speed_raw"
-        return {
+        speed = int.from_bytes(payload[6:8], byteorder)
+        fields = {
             "source": "motor_controller",
-            speed_key: int.from_bytes(payload[6:8], byteorder),
+            "speed_raw": speed,
             "distance_counter": int.from_bytes(payload[8:12], byteorder),
+            "fault_raw": payload[0x15],
+            "state_raw": payload[0x16],
             "diagnostic_brake_state": payload[0x1B],
         }
+        if link == "uart":
+            fields["metric_display_tenths"] = speed // 100
+        return fields
     if target == 0x04 and len(payload) == 18:
         flags = int.from_bytes(payload[9:11], byteorder)
         return {
@@ -55,6 +60,13 @@ def vehicle_telemetry(body, link):
     if link == "ble" and body[:3] == b"\x01\x24\x00":
         target = {0xA0: 0x02, 0xB0: 0x04}.get(body[3])
         return telemetry_fields(target, body[4:], link)
+    if link == "ble" and len(body) == 6 and body[:2] == b"\x00\x86":
+        return {
+            "source": "periodic_status",
+            "soc_percent_raw": body[2],
+            "speed_raw": int.from_bytes(body[3:5], "big"),
+            "controller_payload_1a": body[5],
+        }
     return None
 
 
