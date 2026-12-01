@@ -322,13 +322,13 @@ class DisplayTests(unittest.TestCase):
     def test_dashboard_selects_speed_charging_and_fault_presentations(self):
         speed_draw, charge_draw, fault_draw = 0x334FC, 0x32A7C, 0x32E0C
         cases = (
-            (0x0000, 63, 0, (speed_draw, 25)),
-            (0x0400, 63, 0, (charge_draw, 63)),
-            (0x0400, 100, 0, (charge_draw, 99)),
-            (0x0C00, 63, 0, (charge_draw, 100)),
-            (0x0010, 63, 7, (fault_draw, 2055)),
+            (0x0000, 63, 0, (speed_draw, 25), 63),
+            (0x0400, 63, 0, (charge_draw, 63), 63),
+            (0x0400, 100, 0, (charge_draw, 99), 99),
+            (0x0C00, 63, 0, (charge_draw, 100), 100),
+            (0x0010, 63, 7, (fault_draw, 2055), 63),
         )
-        for bms_flags, soc, motor_fault, expected in cases:
+        for bms_flags, soc, motor_fault, expected_draw, expected_cache_soc in cases:
             with self.subTest(bms_flags=bms_flags, soc=soc, motor_fault=motor_fault):
                 fixture = _DisplayFixture()
                 fixture.rtc_data = bytes.fromhex('59 47 23 01 02 12 26')
@@ -350,7 +350,8 @@ class DisplayTests(unittest.TestCase):
                     uc, 0x2AE8C, skip=(0x3B1A8, 0x2B52C, 0x2CF3C, *draw),
                     instruction_limit=10_000_000,
                 )
-                self.assertEqual([(pc, argument) for pc, argument, _ in calls if pc in draw], [expected])
+                self.assertEqual([(pc, argument) for pc, argument, _ in calls if pc in draw], [expected_draw])
+                self.assertEqual(fixture.byte(0x200049B6), expected_cache_soc)
 
     def test_hidden_brake_sequence_uses_ticks_since_first_press(self):
         keys = (25, 24, 24, 25, 25, 25, 24, 24, 24, 24)
