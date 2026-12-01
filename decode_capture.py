@@ -12,6 +12,7 @@ END = 0xC0
 ESC = 0xDB
 UNESCAPE = {0xDC: END, 0xDD: ESC}
 CRC_ORDER = {"uart": "little", "ble": "big"}
+VEHICLE_TARGETS = {0x02: "motor_controller", 0x04: "bms"}
 
 
 def unescape(frame):
@@ -72,6 +73,23 @@ def vehicle_telemetry(body, link):
     return None
 
 
+def uart_control(body):
+    if len(body) == 10 and body[0] in VEHICLE_TARGETS and body[1] == 0x21:
+        target, _, lights, gear, power = body[:5]
+        fields = {"kind": "request", "target": VEHICLE_TARGETS[target]}
+        if lights in (0, 1):
+            fields["lights_on"] = bool(lights)
+        if target == 0x02:
+            if gear in range(4):
+                fields["assist_level_requested"] = gear
+            if power == 0x02:
+                fields["shutdown_requested"] = True
+        return fields
+    if len(body) == 4 and body[0] == 0x60 and body[1] in VEHICLE_TARGETS and body[2:] == b"\x21\x01":
+        return {"kind": "reply", "target": VEHICLE_TARGETS[body[1]]}
+    return None
+
+
 def decode_ble_records(body, record):
     header = body[:2]
     payload = body[2:]
@@ -129,6 +147,10 @@ def decode_frames(capture, link):
                     record["telemetry"] = telemetry
                 if link == "ble":
                     decode_ble_records(body, record)
+                else:
+                    control = uart_control(body)
+                    if control is not None:
+                        record["uart_control"] = control
         except ValueError as error:
             record.update(raw=frame.hex(" "), error=str(error))
         yield record
