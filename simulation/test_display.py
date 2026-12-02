@@ -16,7 +16,8 @@ from unicorn.arm_const import (
 )
 
 from decode_capture import decode_frames
-from simulation.machine import RAM, SOURCE, cpu, initialize_ram, run
+from simulation.machine import RAM, SOURCE, cpu, initialize_ram, read_flash, run
+from simulation.recovery_image import build_candidate
 
 
 _SERVICE = RAM + 0x20000
@@ -32,6 +33,9 @@ _FRAME_SIZE = 128 * 160 * 2
 _RTC_TICKS = 0x40024504
 _DISPLAY_ACTIVE = 0x20003270
 _DISPLAY_AWAKE = 0x20003438
+_IDLE_TICKS = 0x20003222
+_MOTOR_SPEED = 0x20004985
+_MOTOR_POWER_STATE = 0x20004995
 _STARTUP_FLAG = 0x20003214
 _DIAGNOSTIC_FLAG = 0x20003208
 _FACTORY_MODE = 0x20003361
@@ -46,8 +50,8 @@ _P1_OUTCLR = 0x5000080C
 
 
 class _DisplayFixture:
-    def __init__(self):
-        self.uc = cpu()
+    def __init__(self, flash=None):
+        self.uc = cpu(flash)
         initialize_ram(self.uc)
         self.uc.mem_map(0x40024000, 0x1000)
         self.uc.mem_map(0x50000000, 0x1000)
@@ -207,6 +211,45 @@ class DisplayTests(unittest.TestCase):
         uc.mem_write(_STAGED_RECORD, data)
         run(uc, callback, _STAGED_RECORD, len(data))
         self.assertEqual(fixture.writes, [(_FDS_SETTINGS, 1, data)])
+
+    def test_parked_screen_can_wake_after_the_old_shutdown_threshold(self):
+        stock = read_flash()
+        for flash, parks_without_shutdown in ((stock, False), (build_candidate(stock), True)):
+            with self.subTest(parks_without_shutdown=parks_without_shutdown):
+                fixture = _DisplayFixture(flash)
+                uc = fixture.uc
+                uc.mem_write(_DISPLAY_AWAKE, b'\x01')
+                uc.mem_write(_IDLE_TICKS, pack('<H', 149))
+                skip = (0x29ABC, 0x2BAEC)
+                calls = run(uc, 0x2B73C, skip=skip)
+                self.assertFalse(any(address == 0x2BAEC for address, _, _ in calls))
+                self.assertEqual(fixture.byte(_DISPLAY_AWAKE), 0)
+                self.assertEqual(fixture.lcd_commands, [0x28, 0x10])
+
+                uc.mem_write(_IDLE_TICKS, pack('<H', 2999))
+                calls = run(uc, 0x2B73C, skip=skip)
+                self.assertEqual(any(address == 0x2BAEC for address, _, _ in calls), not parks_without_shutdown)
+                self.assertEqual(fixture.byte(_DISPLAY_AWAKE), 0)
+                self.assertEqual(fixture.lcd_commands, [0x28, 0x10])
+
+                if parks_without_shutdown:
+                    run(uc, 0x297E4, 25, 1)  # First press of the physical + key wakes the display.
+                    self.assertEqual(bytes(uc.mem_read(_IDLE_TICKS, 2)), b'\x00\x00')
+                    self.assertEqual(fixture.byte(_DISPLAY_AWAKE), 1)
+                    self.assertEqual(fixture.lcd_commands[-2:], [0x11, 0x29])
+
+                    uc.mem_write(_IDLE_TICKS, pack('<H', 2999))
+                    run(uc, 0x2B73C, skip=skip)
+                    self.assertEqual(fixture.byte(_DISPLAY_AWAKE), 0)
+                    uc.mem_write(_MOTOR_SPEED, pack('<H', 5))
+                    run(uc, 0x2B73C, skip=skip)
+                    self.assertEqual(bytes(uc.mem_read(_IDLE_TICKS, 2)), b'\x00\x00')
+                    self.assertEqual(fixture.byte(_DISPLAY_AWAKE), 1)
+
+                uc.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)
+                uc.mem_write(_MOTOR_POWER_STATE, b'\x02')
+                calls = run(uc, 0x2AE8C, skip=(0x2BAEC,))
+                self.assertEqual([address for address, _, _ in calls], [0x2BAEC])
 
     def test_ble_units_bad_crc_valid_writes_and_read_only_query(self):
         fixture = _DisplayFixture()

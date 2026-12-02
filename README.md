@@ -46,12 +46,12 @@ $py = Join-Path $env:LOCALAPPDATA 'QicycleF2Neo\pyocd-venv\Scripts\python.exe'
 & $py -m simulation --flash .\scratch\f2-motor-speed-20261201-180106\readback\flash.read1.bin
 ```
 
-首次备份与近期 SWD 双读镜像均通过 68 项测试，覆盖原固件、恢复候选、BLE 调试、助力保护、启动提示及车身升级通道。
+首次备份与近期 SWD 双读镜像均通过 69 项测试，覆盖原固件、恢复候选、停车唤醒、BLE 调试、助力保护、启动提示及车身升级通道。
 
 | 分组 | 本地覆盖 | 台架验证与待测项 |
 | --- | --- | --- |
 | [启动与广播](simulation/test_boot.py) | 11 项。CRC 覆盖范围、设置页选择、原版复位、候选重试、三页变更和回退 | 实机临时重映射跨过原复位窗口，随后 BLE 查询成功。持久写入和断电重启待测。 |
-| [显示与 BLE](simulation/test_display.py) | 9 项。纯色全帧、背光、单位、通知分片、日历 I²C、诊断时限、车速及电量相关画面 | 台架验证纯色、背光、BLE 校时，以及合成回包驱动的车速、充电画面、缓存和 BLE。整车遥测驱动的画面待测。 |
+| [显示与 BLE](simulation/test_display.py) | 10 项。包括停车唤醒、纯色全帧、背光、单位、通知分片、日历 I²C、诊断时限、车速及电量相关画面 | 台架验证纯色、背光、BLE 校时，以及合成回包驱动的车速、充电画面、缓存和 BLE。整车遥测驱动的画面待测。 |
 | [BLE 会话、调试与更新](simulation/test_ble_session.py) | 8 项。`0002` 指示、分段解析、会话校验状态、调试读写、`0003` 能力查询和更新分块 | 台架验证 `A0`、`A2`、`D1`、遥测、时钟读回和灯光请求。 |
 | [车辆通信与控制](simulation/test_vehicle.py) | 23 项。部件身份、`31` 转发、升级传输、队列、遥测、异常帧、按键、档位、灯光、刹车、轮询及关机引脚 | 台架捕获档位、灯光、轮询、连续零档和关机帧，并回放部件身份与工厂查询。真实回复、整车执行结果及 `KEY` 电平待测。 |
 | [遥测掉线与恢复](docs/vehicle-telemetry.md#已连接部件掉线后的缓存) | 异常帧、缓存有效性、持续轮询、BLE 掉线提示及助力归零 | 独立台架回放验证超时、短帧拒绝、车速归零和 BLE `24` 恢复。整车掉线及助力实测待做。 |
@@ -61,8 +61,8 @@ $py = Join-Path $env:LOCALAPPDATA 'QicycleF2Neo\pyocd-venv\Scripts\python.exe'
 
 ### 合并候选
 
-[`simulation/recovery_image.py`](simulation/recovery_image.py) 生成包含 BLE 广播、`0002` 指示订阅、`0004` 调试读写、遥测掉线恢复、刹车诊断、启动提示和英制车速修正的候选镜像。应用长 `0x20BD4`，CRC 为 `AA703B6B`，Bootloader 计算的备用区从 `0x47000` 开始。
+[`simulation/recovery_image.py`](simulation/recovery_image.py) 生成包含 BLE 广播、`0002` 指示订阅、`0004` 调试读写、遥测掉线恢复、刹车诊断、启动提示、英制车速修正和停车唤醒修复的应用。恢复版 257 长 `0x20BD4`，CRC 为 `E22CFE55`，Bootloader 计算的备用区从 `0x47000` 开始。
 
-[`prepare_f2_release.py`](prepare_f2_release.py) 可从已校验原始镜像导出应用区和 SWD 回退页。当前产物位于本机 `scratch/f2-release-20261201-193001/`，含用于生成签名 OTA 包的 `application.bin` 和 `application.hex`，以及单独的候选变更页、回退页与清单。已完成一次 SWD 所有者公钥部署，随后通过 BLE OTA 安装恢复版 256。后续可用本机密钥签名应用，并通过 BLE 安装。[仪表 BLE OTA](docs/firmware-entrypoints.md#仪表-ble-ota)
+[`prepare_f2_release.py`](prepare_f2_release.py) 可从已校验原始镜像导出应用区和 SWD 回退页。257 的应用、清单及所有者签名包位于本机 `scratch/f2-parking-257-20261202-120906/`，已通过 BLE OTA 安装。[仪表 BLE OTA](docs/firmware-entrypoints.md#仪表-ble-ota)
 
 `ble_debug.py` 通过备份中的标识选择本车仪表，使用 BLE 查询控制器和 BMS、读写时钟和灯光请求，以及查询车身更新容量。[命令及协议](docs/ble-queries.md#恢复版调试接口)

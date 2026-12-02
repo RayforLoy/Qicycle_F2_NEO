@@ -20,6 +20,7 @@ PATCHES = (
     (0x2ACBC, "19 48 40 7F", "1B F0 4D FD"),  # BL 0x4675A, brake release sample.
     (0x2AFB4, "01 F0 C2 FF", "1B F0 46 FB"),  # BL 0x46644, automatic zero-gear submission.
     (0x2B494, "05 49 08 81", "02 E0 00 BF"),  # Render the converted speed without changing the cache.
+    (0x2B830, "02 DB", "02 E0"),  # Apply display sleep even after the parking shutdown threshold.
     (0x2BC96, "15 48 00 78", "1A F0 03 BD"),  # B.W 0x466A0, steady poll dispatch.
     (0x2BF02, "48 77 08 46", "1A F0 1D FC"),  # BL 0x46740, retain brake sample and clear visible cache.
     (0x37F86, "29 88 20 8A", "0E F0 47 BC"),  # B.W 0x46818, recognize the session CCCD.

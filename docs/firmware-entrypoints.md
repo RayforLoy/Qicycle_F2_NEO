@@ -48,6 +48,10 @@ python .\inspect_boot_image.py .\backups\f2-original-20261201-152225\flash.read1
 
 OTA 完成后，仅通过 BLE 将 RTC 按香港时间校准并读回，切换并恢复灯光请求状态，重新读取车身 `0003` 容量 `120`。真实控制器及 BMS 的联车验证仍待进行。结果保存在同目录 `ota-readback.json` 和 `ble-only-service.json`。
 
+### 停车唤醒修复 257
+
+2026-12-02 经仪表 `FE59` 安装 257。签名初始化包被接受，Bootloader 的分块偏移和 CRC 校验通过，共 134,100 字节，应用 CRC 为 `E22CFE55`。与此前实机读回的 256 应用逐字节比较，唯一变化位于 `0x2B831`。安装后自动重启并经 BLE 读到 `telemetry_seen=3`、`uart_timeout_flags=0`，静止车速为 `0`，BMS 电量为 `66%`。257 的签名包、传输记录和恢复 256 应用内容的签名回退包 `prior-recovery-258.zip` 位于本机 `scratch/f2-parking-257-20261202-120906/`。[停车逻辑](vehicle-control.md#息屏与关机)
+
 ### 后续 OTA
 
 所有者私钥加密保存在本机 `%LOCALAPPDATA%\QicycleF2Neo\dfu-owner\owner-private.dpapi`，由当前 Windows 账户解锁。导出新应用后，用 [`sign_f2_release.ps1`](../sign_f2_release.ps1) 和安装了 `nrf5sdk-tools` 的 nRF Util 生成更高版本的签名包。用 [`install_f2_ota.py`](../install_f2_ota.py) 通过 BLE 安装。每个新包使用新的记录文件。传输中断时，同一个包和同一个记录文件用于续传。
@@ -57,8 +61,8 @@ $flash = '.\backups\f2-original-20261201-152225\flash.read1.bin'
 $ficr = '.\backups\f2-original-20261201-152225\ficr.read1.bin'
 $kit = (Resolve-Path .\scratch\nordic-dfu-tools).Path
 $env:NRFUTIL_HOME = Join-Path $kit 'runtime'
-.\sign_f2_release.ps1 -ApplicationHex .\scratch\release\application.hex -Version 257 -Output .\scratch\release\recovery-257.zip -NrfUtil (Join-Path $kit 'nrfutil.exe')
-python .\install_f2_ota.py --flash $flash --ficr $ficr --package .\scratch\release\recovery-257.zip --journal .\scratch\release\ota-257.json
+.\sign_f2_release.ps1 -ApplicationHex .\scratch\release\application.hex -Version 259 -Output .\scratch\release\recovery-259.zip -NrfUtil (Join-Path $kit 'nrfutil.exe')
+python .\install_f2_ota.py --flash $flash --ficr $ficr --package .\scratch\release\recovery-259.zip --journal .\scratch\release\ota-259.json
 ```
 
 ## BLE 广播
