@@ -117,19 +117,19 @@ python .\capture_vehicle_link.py --probe '<CMSIS-DAP-ID>' --flash .\backups\f2-o
 
 骑记的 F2 配件图将独立控制器标在靠近车头的主梁内。壳体一端伸出触点，另一端接出带插头的短线。骑记的 F2 排查资料还标出左前叉内侧电机接头。工程版可先从取出电池后留在车架上的前端触点座确认控制器外壳和标签。[骑记 F2 控制器配件图](https://cdn.shopify.com/s/files/1/0724/8140/7293/files/cont.jpg?v=1710324295) · [骑记 F2 无助力排查](https://www.qicycle.cn/newsinfo/7287550.html)
 
-EF1 拆解第 25 步把控制器主芯片定位在车架侧的电池触点板。该板有 `STM32F100C8` 和 `MCP2003` LIN 收发器，电池壳内有独立的 ATmega328P BMS。国际版 EF1 控制器 `005019000` 更新文件在偏移 `0x14` 处也有 Cortex-M 向量表，复位向量为 `0x0800C115`。F2 工程版 PCB 上的芯片、调试引脚和读保护尚未核实。[EF1 拆解第 25 步](https://documents.cdn.ifixit.com/pdf/ifixit/guide_67654_zh.pdf#page=17)
+EF1 拆解第 25 步把控制器主芯片定位在车架侧的电池触点板。该板有 `STM32F100C8` 和 `MCP2003` LIN 收发器，电池壳内有独立的 ATmega328P BMS。国际版 EF1 控制器 `005019000` 更新文件在偏移 `0x14` 处也有 Cortex-M 向量表，复位向量为 `0x0800C115`。EF1 的 SWD 读取准备保存在 [`dump_stm32f100.py`](../dump_stm32f100.py)。[EF1 拆解第 25 步](https://documents.cdn.ifixit.com/pdf/ifixit/guide_67654_zh.pdf#page=17)
 
-若 F2 实物是 LQFP48 的 `STM32F100C8`，可断电测量控制器测试点与芯片 `PA13`（34 脚，SWDIO）、`PA14`（37 脚，SWCLK）的通断。确认目标供电及调试电压后，将 PWLink2 的 VREF 设为外部电压参考。[ST 引脚表](https://www.st.com/resource/en/datasheet/stm32f100c8.pdf#page=27)
+2026-12-02 车主拆下 F2 控制器，确认主控丝印为 `STM32F030C8T6`。该 LQFP48 芯片的 `PA13`（34 脚）为 SWDIO，`PA14`（37 脚）为 SWCLK，`NRST` 为 7 脚。若控制器由独立电源供电，PWLink2 使用外部电压参考并与目标共地。[ST 引脚表](https://www.st.com/resource/en/datasheet/stm32f030c8.pdf#page=26) · [PWLink2 电压参考](https://docs.powerwriter.com/en/docs/next/faq/powerwriter/base/Interface_level/)
 
-[`dump_stm32f100.py`](../dump_stm32f100.py) 通过通用 Cortex-M SWD 连接读取 `DEV_ID=0x420`、`FLASH_OBR` 和 Flash 容量。读保护开启或标识、容量不匹配时停止，原有保护设置保留。通过后双读 `0x08000000–0x0800FFFF` 的 64 KiB Flash 与 16 字节原始 option bytes，相同后才生成 `SHA256SUMS.txt`。Keil `STM32F1xx_DFP` 2.4.1 已用于核对主机内存地图，该脚本可独立于设备包运行。取消读保护会擦除主 Flash。[ST 器件标识](https://www.st.com/resource/en/reference_manual/rm0041-stm32f100xx-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=677) · [ST Flash 容量寄存器](https://www.st.com/resource/en/reference_manual/rm0041-stm32f100xx-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=699) · [ST Flash 手册](https://www.st.com/resource/en/programming_manual/pm0063-stm32f100xx-value-line-flash-programming-stmicroelectronics.pdf#page=17)
+[`dump_stm32f030.py`](../dump_stm32f030.py) 通过通用 Cortex-M SWD 连接核对 `DEV_ID=0x440`、读保护和 64 KiB Flash 容量。允许读取时双读 `0x08000000–0x0800FFFF` 的 Flash 和 16 字节原始 option bytes。两次读出完全一致后生成 `SHA256SUMS.txt`。程序保持原有读保护设置。[ST 器件资料](https://www.st.com/en/microcontrollers-microprocessors/stm32f030c8) · [ST 参考手册](https://www.st.com/resource/en/reference_manual/dm00091010.pdf)
 
 ```powershell
 $py = Join-Path $env:LOCALAPPDATA 'QicycleF2Neo\pyocd-venv\Scripts\python.exe'
 & $py -m pyocd list --probes
-& $py .\dump_stm32f100.py --probe '<CMSIS-DAP-ID>' --output .\backups\f2-controller-original
+& $py .\dump_stm32f030.py --probe '<CMSIS-DAP-ID>' --output .\backups\f2-controller-stm32f030-original
 ```
 
-2026-12-02 在模拟内存上验证了双读、校验、芯片不符和读保护等分支。车主确认控制器尚未接 SWD，实机备份待验证。
+首次接 SWD 后，本机枚举到 PWLink2，但在 100、50 和 20 kHz 均未收到芯片应答。电源和 SWD 引脚仍待实测，实机备份尚未生成。
 
 #### EF1 同型号电池的备份线索
 
