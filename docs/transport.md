@@ -129,7 +129,9 @@ $py = Join-Path $env:LOCALAPPDATA 'QicycleF2Neo\pyocd-venv\Scripts\python.exe'
 & $py .\dump_stm32f030.py --probe '<CMSIS-DAP-ID>' --output .\backups\f2-controller-stm32f030-original
 ```
 
-首次接 SWD 后，本机枚举到 PWLink2，但在 100、50 和 20 kHz 均未收到芯片应答。电源和 SWD 引脚仍待实测，实机备份尚未生成。
+首次接 SWD 后，本机枚举到 PWLink2，但在 100、50 和 20 kHz 均未收到芯片应答，未生成实机备份。
+
+车主确认板上调试接口的 3.3 V 与 GND 分别通到主控的 VDD 与 VSS。主控在板时，接口对地二极管档读数为 `0.004 V`，外供 3.3 V 触发 1 A 限流。取下主控后，板侧相同测点读到 `0.8 V`，单独供 3.3 V 无异常电流。拆下的 MCU 在 VDD 与 VSS 间测得 `1.5 V`，表笔极性与稳态供电电流待确认。下一步用独立夹具给原 MCU 限流供电，稳定后再尝试 SWD 双读。[ST 供电连接图](https://www.st.com/resource/en/datasheet/stm32f030c8.pdf#page=42)
 
 #### EF1 同型号电池的备份线索
 
