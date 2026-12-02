@@ -89,6 +89,7 @@ async def diagnose(identity, command, value):
         if command == "inspect":
             return {"status": await request(STATUS_REQUEST, errors=(2,)),
                     "identity": await request(b"\x00\x22"),
+                    "versions": await request(b"\x00\x89\x00\x00"),
                     "controller": await request(QUERIES[0], errors=(4,)),
                     "bms": await request(QUERIES[1], errors=(4,)),
                     "clock": await request(CLOCK_REQUEST, errors=(2, 5))}
