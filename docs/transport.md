@@ -105,6 +105,22 @@ python .\capture_vehicle_link.py --probe '<CMSIS-DAP-ID>' --flash .\backups\f2-o
 
 同一类引用了 `image.iriding.cc/bike/` 上的历史包名。`DOWN_EF2` 指向仪表 nRF52840 应用包，`DOWN_MC` 与 `DOWN_BMS` 分别指向 `mc_3_3_ff_ff_ff_ota.bin` 和 `bms_1_3_ff_ff_ff_ota.bin`，未找到将后两项绑定到 EF2 的调用。2026-12-02 本机和两个公共解析器均找不到该域名，Internet Archive 的 URL 查询也未返回这三个包的快照。车身包尚未取得，适用车型与实车版本仍未核实。
 
+#### TDR08Z 控制器位置与电池型号
+
+2026-12-02 实物铭牌确认整车型号 `TDR08Z`，额定功率 250 W，整车生产日期 2023 年 6 月。电池为福建飞毛腿动力科技有限公司制造的 `DZ36N-06ES`，36 V、6 Ah、216 Wh，充电限制 42 V、1.7 A，最大工作电流 10 A。骑记中国的 F2 产品页对应 `TDR08Z`。同款电池的公开实物记录显示六个车身接点，各接点功能仍待核对。[骑记 F2 产品参数](https://www.iriding.com/qjdzlzdzhcf2) · [同型号电池实物记录](https://megastorage.tistory.com/580)
+
+骑记的 F2 排查资料区分左前叉内侧电机接头、集成线束和控制器接口，官网将控制器与电池列作独立配件。EF1 拆解在顶管内找到了导轨安装的 Ananda 控制器，电池另有 BMS。对这一辆 F2，优先沿前轮电机线检查前叉内侧接头、前灯附近的顶管入口及电池仓前端。若电机三相线经过可拆电池包的连接器，就支持控制器随电池拆下的判断。铭牌、公开配件资料和 BLE 的 `A0`、`B0` 两个响应无法确定车上两块电路的实际位置。[骑记 F2 无助力排查](https://www.qicycle.cn/newsinfo/7287550.html) · [F2 独立控制器配件](https://www.qicycle.com/products/e-bike-controller-for-f2) · [EF1 拆解第 22–23 步](https://documents.cdn.ifixit.com/pdf/ifixit/guide_67654_zh.pdf#page=15)
+
+#### EF1 同型号电池的备份线索
+
+车主确认这辆 F2 工程车的电池与一代同型号。公开拆解的一代 EF1 BMS 使用 ATmega328P，工程车电池内部的 PCB 修订与 MCU 丝印待确认。用 AVR SPI ISP 只读核对签名 `1E 95 0F`、熔丝和锁定位。Flash 32 KiB 和 EEPROM 1 KiB 均可读时各读两遍，逐字节和 SHA-256 比较。读取被锁定位禁止时保留原状态，停止采集。当前 USB 探针及其 COM29 都属于 PWLink2，公开接口没有列出 AVR SPI ISP。[一代 BMS 拆解](https://documents.cdn.ifixit.com/pdf/ifixit/guide_67654_zh.pdf#page=13) · [ATmega328P 数据手册](https://ww1.microchip.com/downloads/en/DeviceDoc/Atmel-7810-Automotive-Microcontrollers-ATmega328P_Datasheet.pdf#page=244) · [PWLink2 接口](https://docs.powerwriter.com/docs/next/pwlink2/introduce/pwlink2/)
+
+AVRDUDE 8.1 的 `dryrun` 已模拟同一只读流程。两次输出的 Flash 均为 32,768 字节，EEPROM 均为 1,024 字节，签名及熔丝、锁定位文件大小符合预期，各对文件的 SHA-256 一致。此验证覆盖读取命令和文件校验，工程车 BMS 仍待实读。[AVRDUDE 的 `dryrun`](https://avrdudes.github.io/avrdude/8.1/avrdude_1.html)
+
+EF1 归档 `otafile_017024022.bin` 的 SHA-256 为 `44a4a69d3dd3e1cf6c24313dbc64c25db8658d7f3b8ce7a05bceee6e96fc7493`。两个记录首部 `FOTFBMSF` 和 `FOTFBMSE` 的长度字段分别为 24,814 和 512 字节。数据从文件偏移 `0x14` 和 `0x6111` 开始，按声明长度正好覆盖到下一记录或文件末尾。Flash 记录开头是 AVR 向量表，复位跳转地址为 `0x5C64`。该归档用于比对文件格式和指令。工程车电池的 `89` 回包字段为 `[2, 33, 0]`，与归档文件名标记 `017024022` 没有已证实的版本对应。[EF1 更新镜像与来源](https://github.com/p1n0-0/APIs-Velomi-Backend-for-Mijia-Qicycle/tree/acba5abdcc31e7e0cb14b386c89cbc98e1652066/public/files/china/bms)
+
+EF1 归档应用的 USART0 接收入口 `0x3AEE` 读取 `UDR0`，接收分支识别同步字节 `55`，并单独处理 `BA`、`FB`。后二者分别符合 LIN 标识 `3A`、`3B` 的保护标识规则。该证据指向 EF1 电池端的 LIN 通信。F2 仪表 MCU 侧的 `04` 请求采用本文所述 UART 帧格式，实际电池触点一侧的协议及两段链路之间的转发逻辑待测。[LIN 帧头与保护标识](https://developerhelp.microchip.com/xwiki/bin/view/applications/lin/data-link-layer/)
+
 ## 线上编码
 
 - 两条链路都用 `0xC0` 结束帧。`0xC0` 和 `0xDB` 在帧内分别编码为 `DB DC` 和 `DB DD`。编码位置为 `0x3AF46`，流式解码位置为 `0x3AEB2`。[RFC 1055 字节转义](https://www.rfc-editor.org/rfc/rfc1055)
