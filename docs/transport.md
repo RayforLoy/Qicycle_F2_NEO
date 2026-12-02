@@ -89,6 +89,8 @@ python .\capture_vehicle_link.py --probe '<CMSIS-DAP-ID>' --flash .\backups\f2-o
 
 仪表自身更新通过独立的 Nordic `FE59`。`0003` 与仪表应用 OTA 各有自己的目标和校验流程。[仪表 BLE OTA](firmware-entrypoints.md#仪表-ble-ota)
 
+运行原厂和恢复版的 BLE 服务初始化，在 `0x2ED16` 截获交给 SoftDevice 的 `0003` 特征元数据。两版属性均为 `0x18`，支持 GATT Write Request 和 Notify，未启用 GATT Read。回包由下面的命令分支发通知。[Nordic GATT 特征属性](https://docs.nordicsemi.com/r/bundle/s140_v7.3.0_api/page/structble_gatt_char_props_t.html)
+
 `0003` 的 `D1` 是只读能力查询。`0x39FE6` 检查请求有两字节载荷，并在 `01 D1` 后固定返回大端 `00 78`，即 120。台架用请求值 20 和 244 都读到该结果，升级状态、接收偏移及 FDS 一致。原指令仿真也确认无车身 UART 发送。实测记录在本机 `scratch/f2-ota-capability-20261201-183824/`。[GATT 仿真](../simulation/test_ble_session.py)
 
 `D0` 的头部由大端四字节应用长度、一字节头部长度及 ASCII 头组成。解析器 `0x2E034` 区分 `mc` 与 `bms`，分别设置 UART 目标 `02` 和 `04`。`D2` 接收大端四字节偏移、大端两字节长度及数据，然后以 `01 D2` 回显偏移、长度及两字节结果，`0` 表示写入暂存缓冲，`1` 表示偏移或状态错误，`2` 表示长度或空间错误。
@@ -97,7 +99,7 @@ python .\capture_vehicle_link.py --probe '<CMSIS-DAP-ID>' --flash .\backups\f2-o
 
 车身 UART 原指令仿真按目标发送 `22` 查询版本、`02` 配置上传分组、`07` 查询车身块尺寸、`01` 提交上传模式和长度，再以 `08` 发送实际数据。车身回 `03` 的两项小端 `u32` 为累计长度和 CRC-32。仅当两项与仪表计算一致时才发 `04`，确认该组数据。模拟控制器和 BMS 各返回 64 字节块尺寸时，120 字节样本被完整转发成 64 和 56 字节两帧。长度或 CRC 有误时仪表停止且未发确认。真实组件的升级应答、兼容镜像及完整升级仍待联车验证。[车身传输仿真](../simulation/test_vehicle.py)
 
-2026-12-02 整车联测经 BLE 取得 `01 D1 00 78`，CRC 正确。一次快速重连时断开，重试成功。`0x39EF0` 的跳表仅接受 `D0–D4`。在原始仪表镜像的 GATT 仿真中，`D3`、`D4` 的两字节载荷请求只返回两字节状态，涉及更新控制，后续指令 `D5` 走不支持分支。现有 BLE 入口和下游 UART 更新回复中没有发现回传已安装镜像字节的分支。本次取得了部件身份、版本、遥测与容量应答，两份在机固件镜像尚未读取。下一步是确认部件侧的只读调试入口。与部件身份相符的原厂包可用于版本与代码对照。[整车只读采样](ble-queries.md#2026-12-02-整车只读采样)
+2026-12-02 整车联测经 BLE 取得 `01 D1 00 78`，CRC 正确。一次快速重连时断开，重试成功。`0x39EF0` 的跳表仅接受 `D0–D4`。在原始仪表镜像的 GATT 仿真中，`D3`、`D4` 的两字节载荷请求只返回两字节状态，涉及更新控制，后续指令 `D5` 走不支持分支。现有 BLE 入口和下游 UART 更新回复中没有发现回传已安装镜像字节的分支。整车联测取得了部件身份、版本、遥测与容量应答。随后两次尝试重连和一次独立扫描都未收到本车广播，两份在机固件镜像尚未读取。下一步是确认部件侧的只读调试入口。与部件身份相符的原厂包可用于版本与代码对照。[整车只读采样](ble-queries.md#2026-12-02-整车只读采样)
 
 #### Android 客户端交叉核对
 
@@ -109,17 +111,42 @@ python .\capture_vehicle_link.py --probe '<CMSIS-DAP-ID>' --flash .\backups\f2-o
 
 2026-12-02 实物铭牌确认整车型号 `TDR08Z`，额定功率 250 W，整车生产日期 2023 年 6 月。电池为福建飞毛腿动力科技有限公司制造的 `DZ36N-06ES`，36 V、6 Ah、216 Wh，充电限制 42 V、1.7 A，最大工作电流 10 A。骑记中国的 F2 产品页对应 `TDR08Z`。同款电池的公开实物记录显示六个车身接点，各接点功能仍待核对。[骑记 F2 产品参数](https://www.iriding.com/qjdzlzdzhcf2) · [同型号电池实物记录](https://megastorage.tistory.com/580)
 
-骑记的 F2 排查资料区分左前叉内侧电机接头、集成线束和控制器接口，官网将控制器与电池列作独立配件。EF1 拆解在顶管内找到了导轨安装的 Ananda 控制器，电池另有 BMS。对这一辆 F2，优先沿前轮电机线检查前叉内侧接头、前灯附近的顶管入口及电池仓前端。若电机三相线经过可拆电池包的连接器，就支持控制器随电池拆下的判断。铭牌、公开配件资料和 BLE 的 `A0`、`B0` 两个响应无法确定车上两块电路的实际位置。[骑记 F2 无助力排查](https://www.qicycle.cn/newsinfo/7287550.html) · [F2 独立控制器配件](https://www.qicycle.com/products/e-bike-controller-for-f2) · [EF1 拆解第 22–23 步](https://documents.cdn.ifixit.com/pdf/ifixit/guide_67654_zh.pdf#page=15)
+骑记的 F2 配件图将独立控制器标在靠近车头的主梁内。壳体一端伸出触点，另一端接出带插头的短线。骑记的 F2 排查资料还标出左前叉内侧电机接头。工程版可先从取出电池后留在车架上的前端触点座确认控制器外壳和标签。[骑记 F2 控制器配件图](https://cdn.shopify.com/s/files/1/0724/8140/7293/files/cont.jpg?v=1710324295) · [骑记 F2 无助力排查](https://www.qicycle.cn/newsinfo/7287550.html)
 
-EF1 拆解第 25 步把控制器主芯片定位在车架侧的电池触点板。该板有 `STM32F100C8` 和 `MCP2003` LIN 收发器，与电池壳内的 ATmega328P BMS 分开。国际版 EF1 控制器 `005019000` 更新文件在偏移 `0x14` 处也有 Cortex-M 向量表，复位向量为 `0x0800C115`。优先拍摄 F2 电池取出后仍留在车架内的触点座及后方模块，先核对控制器标签和芯片丝印。若实物同样是 STM32F100C8，其 64 KiB Flash 可在读保护允许时用 PWLink2 走 SWD 只读备份，需配置匹配的芯片目标。F2 板上芯片、调试引脚和读保护尚未实测。[EF1 拆解第 25 步](https://documents.cdn.ifixit.com/pdf/ifixit/guide_67654_zh.pdf#page=17) · [ST 芯片规格](https://www.st.com/content/st_com/en/products/microcontrollers-microprocessors/stm32-32-bit-arm-cortex-mcus/stm32-mainstream-mcus/stm32f1-series/stm32f100-value-line/stm32f100c8.html)
+EF1 拆解第 25 步把控制器主芯片定位在车架侧的电池触点板。该板有 `STM32F100C8` 和 `MCP2003` LIN 收发器，电池壳内有独立的 ATmega328P BMS。国际版 EF1 控制器 `005019000` 更新文件在偏移 `0x14` 处也有 Cortex-M 向量表，复位向量为 `0x0800C115`。F2 工程版 PCB 上的芯片、调试引脚和读保护尚未核实。[EF1 拆解第 25 步](https://documents.cdn.ifixit.com/pdf/ifixit/guide_67654_zh.pdf#page=17)
 
-本机已将 Keil 的 `STM32F1xx_DFP` 2.4.1 放入 `scratch/stm32f100-readback/`。pyOCD 使用这个 Pack 能识别 `stm32f100c8`，内存地图给出 Flash `0x08000000–0x0800FFFF` 和 RAM `0x20000000–0x20001FFF`。这次只验证了主机配置。实机若确认同芯片，备份前先检查读保护。ST 手册确认取消该芯片的读保护会擦除主 Flash。[Keil 设备包](https://www.keil.arm.com/packs/stm32f1xx_dfp-keil/versions/) · [ST Flash 手册](https://www.st.com/resource/en/programming_manual/pm0063-stm32f100xx-value-line-flash-programming-stmicroelectronics.pdf#page=17)
+若 F2 实物是 LQFP48 的 `STM32F100C8`，可断电测量控制器测试点与芯片 `PA13`（34 脚，SWDIO）、`PA14`（37 脚，SWCLK）的通断。确认目标供电及调试电压后，将 PWLink2 的 VREF 设为外部电压参考。[ST 引脚表](https://www.st.com/resource/en/datasheet/stm32f100c8.pdf#page=27)
+
+[`dump_stm32f100.py`](../dump_stm32f100.py) 通过通用 Cortex-M SWD 连接读取 `DEV_ID=0x420`、`FLASH_OBR` 和 Flash 容量。读保护开启或标识、容量不匹配时停止，原有保护设置保留。通过后双读 `0x08000000–0x0800FFFF` 的 64 KiB Flash 与 16 字节原始 option bytes，相同后才生成 `SHA256SUMS.txt`。Keil `STM32F1xx_DFP` 2.4.1 已用于核对主机内存地图，该脚本可独立于设备包运行。取消读保护会擦除主 Flash。[ST 器件标识](https://www.st.com/resource/en/reference_manual/rm0041-stm32f100xx-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=677) · [ST Flash 容量寄存器](https://www.st.com/resource/en/reference_manual/rm0041-stm32f100xx-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=699) · [ST Flash 手册](https://www.st.com/resource/en/programming_manual/pm0063-stm32f100xx-value-line-flash-programming-stmicroelectronics.pdf#page=17)
+
+```powershell
+$py = Join-Path $env:LOCALAPPDATA 'QicycleF2Neo\pyocd-venv\Scripts\python.exe'
+& $py -m pyocd list --probes
+& $py .\dump_stm32f100.py --probe '<CMSIS-DAP-ID>' --output .\backups\f2-controller-original
+```
+
+2026-12-02 在模拟内存上验证了双读、校验、芯片不符和读保护等分支。车主确认控制器尚未接 SWD，实机备份待验证。
 
 #### EF1 同型号电池的备份线索
 
 车主确认这辆 F2 工程车的电池与一代同型号。公开拆解的一代 EF1 BMS 使用 ATmega328P，工程车电池内部的 PCB 修订与 MCU 丝印待确认。用 AVR SPI ISP 只读核对签名 `1E 95 0F`、熔丝和锁定位。Flash 32 KiB 和 EEPROM 1 KiB 均可读时各读两遍，逐字节和 SHA-256 比较。读取被锁定位禁止时保留原状态，停止采集。当前 USB 探针及其 COM29 都属于 PWLink2，公开接口没有列出 AVR SPI ISP。[一代 BMS 拆解](https://documents.cdn.ifixit.com/pdf/ifixit/guide_67654_zh.pdf#page=13) · [ATmega328P 数据手册](https://ww1.microchip.com/downloads/en/DeviceDoc/Atmel-7810-Automotive-Microcontrollers-ATmega328P_Datasheet.pdf#page=244) · [PWLink2 接口](https://docs.powerwriter.com/docs/next/pwlink2/introduce/pwlink2/)
 
-AVRDUDE 8.1 的 `dryrun` 已模拟同一只读流程。两次输出的 Flash 均为 32,768 字节，EEPROM 均为 1,024 字节，签名及熔丝、锁定位文件大小符合预期，各对文件的 SHA-256 一致。此验证覆盖读取命令和文件校验，工程车 BMS 仍待实读。[AVRDUDE 的 `dryrun`](https://avrdudes.github.io/avrdude/8.1/avrdude_1.html)
+确认 BMS 为 ATmega328P 并接入匹配的 ISP 编程器后，在新建的本机备份目录运行。根据编程器补充 `-P` 端口参数。`-A` 保留尾部 `FF`，`-n` 禁止 `-U` 写入操作。[AVRDUDE 参数](https://avrdudes.github.io/avrdude/8.1/avrdude_4.html)
+
+```powershell
+$isp = @('-p', 'm328p', '-c', '<ISP-PROGRAMMER>', '-n', '-A')
+avrdude @isp '-Usignature:r:signature.bin:r' '-Ulock:r:lock.bin:r' '-Ulfuse:r:lfuse.bin:r' '-Uhfuse:r:hfuse.bin:r' '-Uefuse:r:efuse.bin:r'
+if ($LASTEXITCODE -ne 0) { throw 'BMS identification read failed' }
+$signature = [Convert]::ToHexString([IO.File]::ReadAllBytes((Resolve-Path .\signature.bin).Path))
+$lock = [IO.File]::ReadAllBytes((Resolve-Path .\lock.bin).Path)[0]
+if ($signature -ne '1E950F' -or ($lock -band 3) -notin (2, 3)) { throw 'Unexpected BMS signature or lock bits' }
+foreach ($read in 1, 2) {
+    avrdude @isp "-Uflash:r:flash.read$read.bin:r" "-Ueeprom:r:eeprom.read$read.bin:r"
+    if ($LASTEXITCODE -ne 0) { throw 'BMS memory read failed' }
+}
+```
+
+用 AVRDUDE 8.1 的 `dryrun` 验证了上述读取命令。模拟输出的 Flash 双读各 32,768 字节，EEPROM 各 1,024 字节，各对文件的 SHA-256 一致。当前本机未枚举到 AVR ISP，工程车 BMS 仍待实读。[ATmega328P 锁定位](https://ww1.microchip.com/downloads/en/DeviceDoc/Atmel-7810-Automotive-Microcontrollers-ATmega328P_Datasheet.pdf#page=241) · [AVRDUDE 的 `dryrun`](https://avrdudes.github.io/avrdude/8.1/avrdude_1.html)
 
 EF1 归档 `otafile_017024022.bin` 的 SHA-256 为 `44a4a69d3dd3e1cf6c24313dbc64c25db8658d7f3b8ce7a05bceee6e96fc7493`。两个记录首部 `FOTFBMSF` 和 `FOTFBMSE` 的长度字段分别为 24,814 和 512 字节。数据从文件偏移 `0x14` 和 `0x6111` 开始，按声明长度正好覆盖到下一记录或文件末尾。Flash 记录开头是 AVR 向量表，复位跳转地址为 `0x5C64`。该归档用于比对文件格式和指令。工程车电池的 `89` 回包字段为 `[2, 33, 0]`，与归档文件名标记 `017024022` 没有已证实的版本对应。[EF1 更新镜像与来源](https://github.com/p1n0-0/APIs-Velomi-Backend-for-Mijia-Qicycle/tree/acba5abdcc31e7e0cb14b386c89cbc98e1652066/public/files/china/bms)
 
