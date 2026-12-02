@@ -133,6 +133,8 @@ $py = Join-Path $env:LOCALAPPDATA 'QicycleF2Neo\pyocd-venv\Scripts\python.exe'
 
 车主确认板上调试接口的 3.3 V 与 GND 分别通到主控的 VDD 与 VSS。主控在板时，接口对地二极管档读数为 `0.004 V`，外供 3.3 V 触发 1 A 限流。取下主控后，板侧相同测点读到 `0.8 V`，单独供 3.3 V 无异常电流。拆下的 MCU 在 VDD 与 VSS 间测得 `1.5 V`，表笔极性与稳态供电电流待确认。下一步用独立夹具给原 MCU 限流供电，稳定后再尝试 SWD 双读。[ST 供电连接图](https://www.st.com/resource/en/datasheet/stm32f030c8.pdf#page=42)
 
+随后以 100 kHz 成功连通 SWD，读到 `DPIDR=0x0BB11477`、`DBGMCU_IDCODE=0x20006440` 和 `FLASH_OBR=0xFFFFFF02`。`DEV_ID=0x440`、`REV_ID=0x2000`，`RDPRT=1`，确认原控制器启用了 RDP Level 1。该等级禁止 SWD 读主 Flash，降至 Level 0 会擦除主 Flash。本次只读取寄存器和 16 字节 option bytes，后者双读一致，SHA-256 为 `47cf264caf31417cc5ed042d3a3248b1a523da0736b93138b23e6c938ebf4c6e`，保存在 `backups/f2-controller-stm32f030-rdp1-options-20261202-145412/`。原控制器固件尚未备份。[ST RDP 访问限制](https://www.st.com/resource/en/reference_manual/dm00091010-stm32f0xxx-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=57) · [ST RDP 状态位](https://www.st.com/resource/en/reference_manual/rm0360-stm32f030x4x6x8xc-and-stm32f070x6xb-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=64)
+
 #### EF1 同型号电池的备份线索
 
 车主确认这辆 F2 工程车的电池与一代同型号。公开拆解的一代 EF1 BMS 使用 ATmega328P，工程车电池内部的 PCB 修订与 MCU 丝印待确认。用 AVR SPI ISP 只读核对签名 `1E 95 0F`、熔丝和锁定位。Flash 32 KiB 和 EEPROM 1 KiB 均可读时各读两遍，逐字节和 SHA-256 比较。读取被锁定位禁止时保留原状态，停止采集。当前 USB 探针及其 COM29 都属于 PWLink2，公开接口没有列出 AVR SPI ISP。[一代 BMS 拆解](https://documents.cdn.ifixit.com/pdf/ifixit/guide_67654_zh.pdf#page=13) · [ATmega328P 数据手册](https://ww1.microchip.com/downloads/en/DeviceDoc/Atmel-7810-Automotive-Microcontrollers-ATmega328P_Datasheet.pdf#page=244) · [PWLink2 接口](https://docs.powerwriter.com/docs/next/pwlink2/introduce/pwlink2/)
