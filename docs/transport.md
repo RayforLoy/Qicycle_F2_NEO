@@ -109,6 +109,8 @@ python .\capture_vehicle_link.py --probe '<CMSIS-DAP-ID>' --flash .\backups\f2-o
 
 同一类引用了 `image.iriding.cc/bike/` 上的历史包名。`DOWN_EF2` 指向仪表 nRF52840 应用包，`DOWN_MC` 与 `DOWN_BMS` 分别指向 `mc_3_3_ff_ff_ff_ota.bin` 和 `bms_1_3_ff_ff_ff_ota.bin`，未找到将后两项绑定到 EF2 的调用。2026-12-02 本机和两个公共解析器均找不到该域名，Internet Archive 的 URL 查询也未返回这三个包的快照。车身包尚未取得，适用车型与实车版本仍未核实。
 
+骑记的 F2 售后说明提到用专用手机应用升级，未提供下载链接。其 C2 故障诊断说明链接到「EC1车辆升级工具」。已离线核对该公开 APK（Manifest 版本 `1.6`，包名 `com.google.jzhou.dfutest`，SHA-256 `f3e9beb80d5e54653f6a989a3e8e037d883a253c4bc2962add1e9739225552cd`）。`DfuUpdateActivity` 从系统文件选择器打开外部 `.bin`，`BlueClient` 经同一个 `0003` 用 `D0–D4` 传送。包内未发现控制器或 BMS 镜像，也未找到该工具经 `0003` 回读镜像的实现。F2 售后实际使用的工具版本仍待确认。[F2 售后说明](https://www.iriding.com/newsinfo/7287964.html) · [C2 官方 APK 入口](https://www.qicycle.cn/newsinfo/7288497.html) · [发布页](https://www.pgyer.com/dfu_china_android)
+
 #### TDR08Z 控制器位置与电池型号
 
 2026-12-02 实物铭牌确认整车型号 `TDR08Z`，额定功率 250 W，整车生产日期 2023 年 6 月。电池为福建飞毛腿动力科技有限公司制造的 `DZ36N-06ES`，36 V、6 Ah、216 Wh，充电限制 42 V、1.7 A，最大工作电流 10 A。骑记中国的 F2 产品页对应 `TDR08Z`。同款电池的公开实物记录显示六个车身接点，各接点功能仍待核对。[骑记 F2 产品参数](https://www.iriding.com/qjdzlzdzhcf2) · [同型号电池实物记录](https://megastorage.tistory.com/580)
